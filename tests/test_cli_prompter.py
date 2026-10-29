@@ -492,6 +492,236 @@ def test_walk_holder_optional_none_defaults_still_accept_empty(monkeypatch):
     assert ns.lip_wall is None
 
 
+# --- slim preset reflected live in the walkthrough (holder / battery) -------
+
+_LIP_SUBS = ("lip_clearance", "lip_wall", "base_overlap", "split_lip",
+             "three_mf")
+
+
+def _recorded_walk(monkeypatch, spec, text_answers=None, bool_answers=None,
+                   choice_answers=None):
+    """Walk ``spec`` with dest-keyed answers, recording every prompt shown.
+
+    Returns ``(ns, shown)`` where ``shown`` maps each PROMPTED dest to the
+    default the prompt displayed (the scalar's display string, the bool's
+    default) — so tests can assert both what was asked and what Enter would
+    have accepted. Un-scripted prompts accept their (effective) default.
+    """
+    text_answers = text_answers or {}
+    bool_answers = bool_answers or {}
+    choice_answers = choice_answers or {}
+    text_to_dest = {prompter._pretty_name(o.flag): o.dest for o in spec.options}
+    bool_to_dest = {prompter._bool_label(o): o.dest for o in spec.options
+                    if o.type.name == "BOOL"}
+    shown = {}
+
+    def fake_text(label, default_display):
+        dest = text_to_dest[label]
+        shown[dest] = default_display
+        return text_answers.get(dest, "")
+
+    def fake_choice(label, choices, default):
+        dest = text_to_dest[label]
+        shown[dest] = default
+        return choice_answers.get(dest, default)
+
+    def fake_bool(label, default):
+        dest = bool_to_dest[label]
+        shown[dest] = default
+        return bool_answers.get(dest, default)
+
+    monkeypatch.setattr(prompter, "_console", lambda: _NullConsole())
+    monkeypatch.setattr(prompter, "_ask_text", fake_text)
+    monkeypatch.setattr(prompter, "_ask_choice", fake_choice)
+    monkeypatch.setattr(prompter, "_ask_bool", fake_bool)
+    return prompter.walk_options(spec), shown
+
+
+def _holder_spec():
+    import bingrid.cli.generators.holder as holder
+
+    return holder.SPEC
+
+
+def _battery_spec():
+    import bingrid.cli.generators.battery as battery
+
+    return battery.SPEC
+
+
+# Holder needs its required round item dimension; battery's --type defaults AA.
+_SPEC_CASES = [
+    pytest.param(_holder_spec, {"item_dia": "14.5"}, id="holder"),
+    pytest.param(_battery_spec, {}, id="battery"),
+]
+
+
+@pytest.mark.parametrize("spec_fn, base_text", _SPEC_CASES)
+def test_walk_slim_yes_shows_and_accepts_slim_defaults(
+    monkeypatch, spec_fn, base_text
+):
+    """Slim yes + Enter everywhere -> the four slim values, shown as defaults.
+
+    After the dispatcher's normal apply_slim_preset pass (with the walk's
+    forwarded explicit set) the resolved config is slim.
+    """
+    from bingrid.cli.generators import holder
+
+    spec = spec_fn()
+    ns, shown = _recorded_walk(
+        monkeypatch, spec, text_answers=base_text,
+        bool_answers={"slim": True},
+        choice_answers={"pocket_shape": "round"},
+    )
+    # The scalar prompts DISPLAYED 0.8 (not the 1.2 / 1.0 / 1.2 schema
+    # defaults) and the lip prompt defaulted to off.
+    assert shown["wall"] == shown["floor"] == shown["pocket_wall"] == "0.8"
+    assert shown["stacking_lip"] is False
+    assert (ns.wall, ns.floor, ns.pocket_wall) == (0.8, 0.8, 0.8)
+    assert ns.stacking_lip is False
+    assert ns._slim_explicit_dests == set()
+
+    holder.apply_slim_preset(ns, ns._slim_explicit_dests)
+    cfg = spec.build_config(ns)
+    assert cfg.bin.wall == pytest.approx(0.8)
+    assert cfg.bin.floor == pytest.approx(0.8)
+    assert cfg.pocket_wall == pytest.approx(0.8)
+    assert cfg.bin.stacking_lip is False
+
+
+@pytest.mark.parametrize("spec_fn, base_text", _SPEC_CASES)
+def test_walk_slim_yes_typed_wall_wins(monkeypatch, spec_fn, base_text):
+    """Slim yes but wall typed as 1.2 -> wall 1.2 survives the preset pass."""
+    from bingrid.cli.generators import holder
+
+    spec = spec_fn()
+    ns, _ = _recorded_walk(
+        monkeypatch, spec, text_answers={**base_text, "wall": "1.2"},
+        bool_answers={"slim": True},
+        choice_answers={"pocket_shape": "round"},
+    )
+    assert ns.wall == 1.2
+    assert ns._slim_explicit_dests == {"wall"}
+    assert (ns.floor, ns.pocket_wall) == (0.8, 0.8)
+
+    # The forwarded explicit set keeps apply_slim_preset from re-slimming it.
+    holder.apply_slim_preset(ns, ns._slim_explicit_dests)
+    cfg = spec.build_config(ns)
+    assert cfg.bin.wall == pytest.approx(1.2)
+    assert cfg.bin.floor == pytest.approx(0.8)
+    assert cfg.pocket_wall == pytest.approx(0.8)
+    assert cfg.bin.stacking_lip is False
+
+
+@pytest.mark.parametrize("spec_fn, base_text", _SPEC_CASES)
+def test_walk_slim_yes_skips_lip_suboptions(monkeypatch, spec_fn, base_text):
+    """Slim yes -> lip defaults off, so its gated sub-options are not asked."""
+    spec = spec_fn()
+    defaults = {o.dest: o.default for o in spec.options}
+    ns, shown = _recorded_walk(
+        monkeypatch, spec, text_answers=base_text,
+        bool_answers={"slim": True},
+        choice_answers={"pocket_shape": "round"},
+    )
+    assert "stacking_lip" in shown
+    for dest in _LIP_SUBS:
+        assert dest not in shown, f"should not prompt {dest} with slim on"
+        assert getattr(ns, dest) == defaults[dest]
+
+
+def test_walk_slim_yes_explicit_lip_on_wins_and_asks_suboptions(monkeypatch):
+    """Slim yes but lip answered yes -> lip kept on and its sub-options asked."""
+    from bingrid.cli.generators import holder
+
+    spec = _holder_spec()
+    ns, shown = _recorded_walk(
+        monkeypatch, spec, text_answers={"item_dia": "14.5"},
+        bool_answers={"slim": True, "stacking_lip": True},
+        choice_answers={"pocket_shape": "round"},
+    )
+    assert ns.stacking_lip is True
+    assert ns._slim_explicit_dests == {"stacking_lip"}
+    for dest in _LIP_SUBS:
+        assert dest in shown, f"should prompt {dest} with the lip on"
+    holder.apply_slim_preset(ns, ns._slim_explicit_dests)
+    assert spec.build_config(ns).bin.stacking_lip is True
+
+
+@pytest.mark.parametrize("spec_fn, base_text", _SPEC_CASES)
+def test_walk_slim_no_keeps_schema_defaults(monkeypatch, spec_fn, base_text):
+    """Slim no -> today's defaults, and the lip sub-options are still asked."""
+    spec = spec_fn()
+    ns, shown = _recorded_walk(
+        monkeypatch, spec, text_answers=base_text,
+        bool_answers={"slim": False},
+        choice_answers={"pocket_shape": "round"},
+    )
+    assert (shown["wall"], shown["floor"], shown["pocket_wall"]) == (
+        "1.2", "1.0", "1.2"
+    )
+    assert (ns.wall, ns.floor, ns.pocket_wall) == (1.2, 1.0, 1.2)
+    assert ns.stacking_lip is True
+    assert ns.slim is False
+    assert ns._slim_explicit_dests == set()
+    for dest in _LIP_SUBS:
+        assert dest in shown, f"should prompt {dest} with slim off"
+
+
+def test_walk_slim_prompted_once_before_affected_dests(monkeypatch):
+    """The lookahead asks slim FIRST and exactly once."""
+    spec = _holder_spec()
+    order = []
+    bool_to_dest = {prompter._bool_label(o): o.dest for o in spec.options
+                    if o.type.name == "BOOL"}
+
+    monkeypatch.setattr(prompter, "_console", lambda: _NullConsole())
+    monkeypatch.setattr(
+        prompter, "_ask_text",
+        lambda label, dd: "14.5" if label == "item dia" else "",
+    )
+    monkeypatch.setattr(
+        prompter, "_ask_choice",
+        lambda label, choices, default:
+            "round" if label == "pocket shape" else default,
+    )
+
+    def fake_bool(label, default):
+        order.append(bool_to_dest[label])
+        return default
+
+    monkeypatch.setattr(prompter, "_ask_bool", fake_bool)
+    prompter.walk_options(spec)
+    assert order[0] == "slim"
+    assert order.count("slim") == 1
+
+
+def test_interactive_main_forwards_walk_explicit_dests(monkeypatch, app_mod):
+    """Mode 3 interactive: _run_tail gets the walk's recorded explicit set."""
+    import sys
+
+    from bingrid.cli import prompter as prompter_mod
+
+    marker = {"wall"}
+
+    def fake_walk(spec):
+        from argparse import Namespace
+
+        return Namespace(_slim_explicit_dests=marker)
+
+    captured = {}
+
+    def fake_tail(spec, ns, explicit_dests=None):
+        captured["explicit"] = explicit_dests
+        return 0
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(prompter_mod, "walk_options", fake_walk)
+    monkeypatch.setattr(app_mod, "_run_tail", fake_tail)
+    assert app_mod.main(["holder"]) == 0
+    assert captured["explicit"] is marker
+
+
 class _NullConsole:
     def print(self, *a, **k):
         pass

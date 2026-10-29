@@ -148,9 +148,10 @@ def _run_tail(
 ) -> int:
     """slim preset -> precheck -> build_config -> build_and_export -> summary.
 
-    ``explicit_dests`` names the flags the user typed (``None`` for the
-    interactive walkthrough and the bare-subcommand reparse, which carry no
-    explicit set); it gates ``holder.apply_slim_preset`` so ``--slim`` lowers
+    ``explicit_dests`` names the flags the user typed (for the interactive
+    walkthrough: the slim dests the user answered over the shown slim default,
+    recorded by ``prompter.walk_options``; ``None`` for the bare-subcommand
+    reparse, which carries no explicit set); it gates ``holder.apply_slim_preset`` so ``--slim`` lowers
     only the four thickness / lip defaults the user left untouched. The preset
     runs on the namespace BEFORE ``build_config`` reads it, so both the holder
     and the battery generators inherit it (battery's ``build_config`` delegates
@@ -209,7 +210,7 @@ def main(argv: "Sequence[str] | None" = None) -> int:
             name = prompter.select_item(REGISTRY.specs())
             spec = REGISTRY.get(name)
             ns = prompter.walk_options(spec)
-            return _run_tail(spec, ns)
+            return _run_tail(spec, ns, ns._slim_explicit_dests)
         print(
             f"error: no item given; choose one of: {', '.join(names)}",
             file=sys.stderr,
@@ -227,7 +228,7 @@ def main(argv: "Sequence[str] | None" = None) -> int:
             from . import prompter
 
             ns = prompter.walk_options(spec)
-            return _run_tail(spec, ns)
+            return _run_tail(spec, ns, ns._slim_explicit_dests)
         ns = parser.parse_args([spec.name])
         return _run_tail(spec, ns)
 

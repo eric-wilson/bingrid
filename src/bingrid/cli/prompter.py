@@ -137,12 +137,14 @@ def _describe(console, spec: OptionSpec, default_display: str) -> None:
     console.print(text)
 
 
-def _describe_bool(console, opt: OptionSpec) -> None:
+def _describe_bool(console, opt: OptionSpec, default: bool) -> None:
     """Describe a boolean option by its POSITIVE feature, resolved default.
 
     Avoids echoing a negative flag's "disable ..." help (which inverts the
     on/off sense) and shows the default as the resolved yes/no, not the raw
-    dest boolean.
+    dest boolean. ``default`` is the EFFECTIVE default the prompt will accept
+    on empty input (the schema default, or a walk-time override such as the
+    slim preset's lip-off), so the description never contradicts the prompt.
     """
     from rich.text import Text
 
@@ -151,7 +153,7 @@ def _describe_bool(console, opt: OptionSpec) -> None:
     text.append("\n")
     text.append(_bool_help(opt), style="dim")
     text.append(
-        f"\n[default: {'yes' if bool(opt.default) else 'no'}]", style="green"
+        f"\n[default: {'yes' if default else 'no'}]", style="green"
     )
     console.print(text)
 
@@ -220,15 +222,68 @@ def walk_options(spec: GeneratorSpec) -> Namespace:
     (e.g. magnets off, connectors off) suppresses that feature's sub-questions
     instead of asking dead inputs. The returned namespace always has every
     dest set, so ``build_config`` sees a complete set of values.
+
+    Slim LOOKAHEAD (holder / battery). The ``slim`` option sits AFTER the four
+    dests it lowers (``wall`` / ``floor`` / ``pocket_wall`` / ``stacking_lip``)
+    in the OptionSpec order, and that order is load-bearing (argparse order,
+    gate-ordering invariant), so it is NOT reordered. Instead, when the spec
+    has a prompt-enabled ``slim`` option it is asked FIRST, before the loop,
+    and skipped at its normal position. When the answer is yes, the four slim
+    dests DISPLAY the slim value as their default (see :func:`_slim_defaults`),
+    so Enter accepts 0.8 and the stacking lip defaults to off — which in turn
+    gates out the lip sub-options exactly as declining the lip does. ``slim``
+    gates nothing and is gated by nothing, so answering it early cannot break
+    any ``prompt_when`` gate.
+
+    Explicit wins. A slim dest the user answered with something OTHER than the
+    shown slim value (e.g. typed 1.2 at the wall prompt, or yes to the lip) is
+    recorded in ``ns._slim_explicit_dests``; the interactive dispatcher
+    forwards that set to ``holder.apply_slim_preset`` so the preset does not
+    re-slim the typed value. Accepting the slim default is NOT recorded — the
+    preset harmlessly re-applies the same value. The attribute is always set
+    (empty when slim is off or the spec has no slim option).
     """
     console = _console()
     ns = Namespace()
+    explicit: "set[str]" = set()
+    slim_opt = next(
+        (o for o in spec.options if o.dest == "slim" and o.prompt), None
+    )
+    if slim_opt is not None:
+        ns.slim = _prompt_one(console, slim_opt, slim_opt.default)
+    overrides = _slim_defaults(bool(getattr(ns, "slim", False)))
     for opt in spec.options:
+        if opt is slim_opt:
+            continue  # already answered by the lookahead above
+        default = overrides.get(opt.dest, opt.default)
         if not opt.prompt or not _gate_satisfied(ns, opt):
-            setattr(ns, opt.dest, opt.default)
+            setattr(ns, opt.dest, default)
             continue
-        setattr(ns, opt.dest, _prompt_one(console, opt))
+        answer = _prompt_one(console, opt, default)
+        if opt.dest in overrides and answer != default:
+            explicit.add(opt.dest)
+        setattr(ns, opt.dest, answer)
+    ns._slim_explicit_dests = explicit
     return ns
+
+
+def _slim_defaults(slim_on: bool) -> "dict[str, Any]":
+    """The slim preset's per-dest defaults when ``slim_on``, else ``{}``.
+
+    Read from ``holder._SLIM_DEFAULTS`` — the SINGLE source of the slim values
+    shared with the command-line ``apply_slim_preset`` — so the prompter never
+    duplicates the 0.8 / lip-off table. The import is DEFERRED to call time
+    (mirroring ``app._run_tail``): importing ``generators.holder`` registers
+    the holder generator as a side effect, and the prompter must stay
+    importable without populating the registry. Only reached with slim on, and
+    only a spec that declares ``slim`` (holder / battery) can turn it on, so
+    bin / grid / can walks never trigger the import.
+    """
+    if not slim_on:
+        return {}
+    from .generators import holder
+
+    return dict(holder._SLIM_DEFAULTS)
 
 
 def _gate_satisfied(ns: Namespace, opt: OptionSpec) -> bool:
@@ -248,27 +303,35 @@ def _gate_satisfied(ns: Namespace, opt: OptionSpec) -> bool:
     return True
 
 
-def _default_display(opt: OptionSpec) -> str:
-    if opt.default is None:
+def _default_display(default: Any) -> str:
+    if default is None:
         return "auto"
-    return str(opt.default)
+    return str(default)
 
 
-def _prompt_one(console, opt: OptionSpec) -> Any:
+def _prompt_one(console, opt: OptionSpec, default: Any) -> Any:
+    """Prompt ``opt`` once, showing and falling back to ``default``.
+
+    ``default`` is the EFFECTIVE default for this walk — normally
+    ``opt.default``, but :func:`walk_options` substitutes the slim preset's
+    value for the slim-affected dests once slim is on. It is what the
+    description and prompt DISPLAY and what empty input returns; a typed
+    answer always replaces it (explicit wins).
+    """
     if opt.type is OptionType.BOOL:
-        _describe_bool(console, opt)
-        return _ask_bool(_bool_label(opt), bool(opt.default))
+        _describe_bool(console, opt, bool(default))
+        return _ask_bool(_bool_label(opt), bool(default))
 
     if opt.type is OptionType.CHOICE:
-        _describe(console, opt, _default_display(opt))
-        return _ask_choice(_pretty_name(opt.flag), opt.choices, opt.default)
+        _describe(console, opt, _default_display(default))
+        return _ask_choice(_pretty_name(opt.flag), opt.choices, default)
 
     # Scalar: INT / FLOAT / STR / PATH.
     convert = _SCALAR_CONVERT[opt.type]
     while True:
-        _describe(console, opt, _default_display(opt))
-        raw = _ask_text(_pretty_name(opt.flag), _default_display(opt))
-        # EMPTY input short-circuits to the schema default BEFORE any type
+        _describe(console, opt, _default_display(default))
+        raw = _ask_text(_pretty_name(opt.flag), _default_display(default))
+        # EMPTY input short-circuits to the effective default BEFORE any type
         # conversion (so None/auto stays None and Path(".output") is kept) —
         # UNLESS the option is required, in which case there is no acceptable
         # default to fall back to, so re-prompt until a value is given. (A
@@ -279,7 +342,7 @@ def _prompt_one(console, opt: OptionSpec) -> Any:
             if opt.required:
                 console.print("[red]this value is required[/red]")
                 continue
-            return opt.default
+            return default
         try:
             return convert(raw)
         except (ValueError, TypeError) as exc:
