@@ -1,8 +1,9 @@
-"""Can generator CLI: precheck guards, main round-trips, schema, naming.
+"""Can generator CLI: precheck guards, main round-trips, schema, summary, naming.
 
 Fast tests (no real solids except the one clean ``main`` round-trip that writes
-tiny STL/STEP files). Build the parser via ``app_mod._build_top_parser()`` so
-the generator's OPTIONS flow through the real argparse builder, and assert each
+tiny STL/STEP files, and the summary-branch tests that are pure config + string
+rendering). Build the parser via ``app_mod._build_top_parser()`` so the
+generator's OPTIONS flow through the real argparse builder, and assert each
 precheck branch returns its EXACT exit-2 string. Measures only our own output.
 """
 import pytest
@@ -97,15 +98,37 @@ def test_main_soda_16in_writes_two_segments(app_mod, tmp_path):
         assert list(tmp_path.glob(f"*_{seg}.step")), f"missing {seg} step"
 
 
-def test_main_tiny_plate_exits_2_plate_too_small(app_mod, tmp_path, capsys):
-    """A plate whose cross-section fits but is too short for one can -> the
-    config's 'plate too small ...' ValueError, mapped to exit 2 by main."""
+def test_main_tiny_plate_exits_2(app_mod, tmp_path, capsys):
+    """A plate too small for the soda dispenser -> the config's own ValueError,
+    mapped to exit 2 by main. A 140x95 plate cannot fit the lane-width
+    cross-section, so the width guard fires first."""
     rc = app_mod.main(["can", "--type", "soda", "--total-length", "16in",
                        "--plate", "140x95", "--no-input",
                        "--output-dir", str(tmp_path)])
     assert rc == 2
     out = capsys.readouterr().out
-    assert "error: plate too small for even one can of this size" in out
+    assert "error: dispenser cross-section does not fit the plate" in out
+
+
+def test_main_single_piece_clip_writes_no_clip(app_mod, tmp_path):
+    """A single-piece shelf with --lock-style clip has no seam, so no clip is
+    written (design-review Finding 3)."""
+    rc = app_mod.main(["can", "--type", "soda", "--total-length", "200",
+                       "--lock-style", "clip", "--no-input",
+                       "--output-dir", str(tmp_path)])
+    assert rc == 0
+    assert list(tmp_path.glob("*_seg1of1.stl")), "missing single segment"
+    assert not list(tmp_path.glob("*_clip.stl")), "single piece emitted a clip"
+
+
+def test_main_split_clip_writes_clip(app_mod, tmp_path):
+    """A split --lock-style clip shelf DOES emit the separate bridge clip."""
+    rc = app_mod.main(["can", "--type", "soda", "--total-length", "16in",
+                       "--lock-style", "clip", "--no-input",
+                       "--output-dir", str(tmp_path)])
+    assert rc == 0
+    assert list(tmp_path.glob("*_clip.stl")), "split clip shelf missing clip"
+    assert list(tmp_path.glob("*_clip.step")), "split clip shelf missing clip"
 
 
 # --- interactive custom path -----------------------------------------------
@@ -195,6 +218,48 @@ def test_interactive_preset_skips_custom_dim_prompts(monkeypatch):
     assert cfg.can_dia == pytest.approx(66.0)  # soda default loaded
 
 
+# --- summary branches (pure config + string; no CadQuery) ------------------
+
+def _summary(app_mod, argv):
+    args = _parse(app_mod, argv)
+    cfg = _can().build_config(args)
+    return cfg, _can().summary(cfg, [])
+
+
+def test_summary_single_piece_no_joint(app_mod):
+    """A single-piece shelf reports no joint and drops the slope-offset note."""
+    cfg, text = _summary(app_mod, ["--type", "soda", "--total-length", "200"])
+    assert cfg.segment_count == 1
+    assert "joint: none (single piece)" in text
+    assert "identical footprint, slope-offset floor" not in text
+    assert "slope" in text
+    assert "side pattern hex" in text
+
+
+def test_summary_split_dovetail(app_mod):
+    """A split dovetail shelf reports the dovetail joint + slope-offset note."""
+    cfg, text = _summary(app_mod, ["--type", "soda", "--total-length", "16in"])
+    assert cfg.segment_count == 2
+    assert "joint: dovetail (snap-detent)" in text
+    assert "identical footprint, slope-offset floor" in text
+    assert "slope" in text
+
+
+def test_summary_split_clip(app_mod):
+    """A split clip shelf reports the separate-bridge clip joint."""
+    cfg, text = _summary(app_mod, ["--type", "soda", "--total-length", "16in",
+                                   "--lock-style", "clip"])
+    assert cfg.segment_count == 2
+    assert "joint: clip (separate bridge)" in text
+    assert "identical footprint, slope-offset floor" in text
+
+
+def test_summary_side_pattern_reported(app_mod):
+    cfg, text = _summary(app_mod, ["--type", "soda", "--total-length", "16in",
+                                   "--side-pattern", "slots"])
+    assert "side pattern slots" in text
+
+
 # --- schema integrity ------------------------------------------------------
 
 def _opt(spec, dest):
@@ -213,8 +278,8 @@ def test_option_order_and_flags():
     dests = [o.dest for o in spec.options]
     assert dests == [
         "type", "can_dia", "can_length", "total_length", "count", "plate",
-        "plate_margin", "wall", "fit", "lock_style", "stack",
-        "gridfinity_base", "output_dir", "name",
+        "plate_margin", "wall", "slope_deg", "fit", "side_pattern",
+        "lock_style", "stack", "gridfinity_base", "output_dir", "name",
     ]
     assert _opt(spec, "type").choices[-1] == "custom"
     assert _opt(spec, "type").default == "soda"
@@ -224,6 +289,19 @@ def test_option_order_and_flags():
     assert _opt(spec, "stack").negative_flag is None
     assert _opt(spec, "stack").default is True
     assert _opt(spec, "gridfinity_base").bool_style.name == "POSITIVE_ON"
+
+
+def test_slope_and_side_pattern_schema():
+    spec = _can().SPEC
+    slope = _opt(spec, "slope_deg")
+    assert slope.flag == "--slope-deg"
+    assert slope.type.name == "FLOAT"
+    assert slope.default == pytest.approx(5.0)
+    side = _opt(spec, "side_pattern")
+    assert side.flag == "--side-pattern"
+    assert side.type.name == "CHOICE"
+    assert side.default == "hex"
+    assert side.choices == ("hex", "slots", "solid")
 
 
 def test_custom_dim_gating():

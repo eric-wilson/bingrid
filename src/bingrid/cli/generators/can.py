@@ -1,16 +1,23 @@
-"""Can-storage dispenser generator spec: a parametric gravity dispenser.
+"""Can-storage dispenser generator spec: a sloped-shoebox gravity dispenser.
 
 A full :class:`GeneratorSpec` (NOT a holder front-end -- the dispenser owns its
 own :class:`CanDispenserConfig` + :class:`DispenserFeature` pipeline). The
-``--type`` preset front-end follows the battery shape: ``--type`` is a CHOICE
-that factory-loads a preset's diameter/length onto the namespace, after which
-``build_config`` proceeds as if raw ``--can-dia``/``--can-length`` were given. A
-``custom`` member of the CHOICE opens the raw-dims path (and gates the two
-``--can-*`` flags), so precheck/build_config never need to inspect raw argv.
+dispenser is a single-lane horizontal shoe-box front-loader: cans lie on their
+sides single file, a solid floor slopes down toward the front so they roll
+forward under gravity, a front lip catches the lead can, a back stop closes the
+far end, the long side walls carry an open cutout pattern, and the top edge
+registers a unit stacked above.
 
-The headline capability is plate-aware length segmentation: one file is written
-per segment, joined by an integrated dovetail+snap joint (or a separate bridge
-clip under ``--lock-style clip``).
+The ``--type`` preset front-end follows the battery shape: ``--type`` is a
+CHOICE that factory-loads a preset's diameter/length onto the namespace, after
+which ``build_config`` proceeds as if raw ``--can-dia``/``--can-length`` were
+given. A ``custom`` member of the CHOICE opens the raw-dims path (and gates the
+two ``--can-*`` flags), so precheck/build_config never need to inspect raw argv.
+
+The headline capability is plate-aware length segmentation along the long
+(roll) axis: one file is written per segment, joined by an integrated
+dovetail+snap joint ONLY when the shelf is split (a single-plate shelf is one
+piece with no joint), with a separate bridge clip under ``--lock-style clip``.
 """
 from __future__ import annotations
 
@@ -68,7 +75,13 @@ OPTIONS = (
     ),
     OptionSpec(
         "wall", "--wall", OptionType.FLOAT,
-        "shell wall thickness, mm (default: 2.0)", default=2.0,
+        "shell / floor wall thickness, mm (default: 2.0)", default=2.0,
+    ),
+    OptionSpec(
+        "slope_deg", "--slope-deg", OptionType.FLOAT,
+        "floor slope toward the front, degrees (cans roll forward); "
+        "0 < slope < 30 (default: 5.0)",
+        default=5.0,
     ),
     OptionSpec(
         "fit", "--fit", OptionType.CHOICE,
@@ -77,8 +90,15 @@ OPTIONS = (
         default="normal", choices=("snug", "normal", "loose"),
     ),
     OptionSpec(
+        "side_pattern", "--side-pattern", OptionType.CHOICE,
+        "side-wall cutout pattern: honeycomb hex (default), vertical slots, "
+        "or solid full walls",
+        default="hex", choices=("hex", "slots", "solid"),
+    ),
+    OptionSpec(
         "lock_style", "--lock-style", OptionType.CHOICE,
-        "segment joint: integrated dovetail (default) or separate clip",
+        "segment joint (only when split): integrated dovetail (default) or "
+        "separate clip",
         default="dovetail", choices=("dovetail", "clip"),
     ),
     OptionSpec(
@@ -90,10 +110,12 @@ OPTIONS = (
     ),
     OptionSpec(
         "gridfinity_base", "--gridfinity-base", OptionType.BOOL,
-        "add a Gridfinity foot base (default: plain flat bottom)",
+        "add a Gridfinity foot base under a flat pad (default: plain sloped "
+        "floor)",
         default=False, bool_style=BoolStyle.POSITIVE_ON,
         prompt_label="Gridfinity foot base",
-        prompt_help="add a Gridfinity foot base (default: plain flat bottom)",
+        prompt_help="add a Gridfinity foot base under a flat pad "
+        "(default: plain sloped floor)",
     ),
     OptionSpec(
         "output_dir", "--output-dir", OptionType.PATH,
@@ -171,6 +193,8 @@ def build_config(args: Namespace) -> CanDispenserConfig:
         can_length=can_length,
         wall=args.wall,
         fit=args.fit,
+        slope_deg=args.slope_deg,
+        side_pattern=args.side_pattern,
         total_length_mm=total_length_mm,
         count=count,
         plate=plate,
@@ -261,7 +285,10 @@ def build_and_export(
         model = builder.build_segment(seg)
         seg_name = exporter.can_segment_name(base, seg.index, seg.count)
         paths += exporter.export(model, config, name=seg_name)
-    if config.joint.style == "clip":
+    # The separate bridge clip only exists to re-join a SPLIT shelf; a
+    # single-piece shelf has no interior seam, so it emits no clip
+    # (design-review Finding 3).
+    if config.joint.style == "clip" and config.segment_count > 1:
         clip = builder.build_clip()
         paths += exporter.export(clip, config, name=f"{base}_clip")
     return paths
@@ -286,17 +313,37 @@ def summary(config: CanDispenserConfig, paths: "list[Path]") -> str:
     type_name = _recover_type(config)
     head = type_name if type_name else "custom"
     n = config.segment_count
-    joint_desc = (
-        "dovetail (snap-detent)" if config.joint.style == "dovetail" else "clip"
+    split = n > 1
+
+    # Segments of a split shelf share a footprint but sit at different floor
+    # elevations (continuous ramp -- design Finding 2), so they are "identical
+    # footprint, slope-offset floor", never interchangeable. A single piece
+    # drops the label (floor_base_z == 0, nothing to offset).
+    seg_line = (
+        f"  total length {config.total_length:.1f} mm, {n} segments "
+        f"@ {config.seg_length:.1f} mm each"
     )
+    if split:
+        seg_line += " (identical footprint, slope-offset floor)"
+
+    # Three distinct joint states (design-review Finding 6): a single piece has
+    # no seam, a split shelf joins with the integrated dovetail or a separate
+    # bridge clip.
+    if not split:
+        joint_desc = "none (single piece)"
+    elif config.joint.style == "dovetail":
+        joint_desc = "dovetail (snap-detent)"
+    else:
+        joint_desc = "clip (separate bridge)"
+
     lines = [
         f"Built can dispenser: {head} "
         f"(dia {config.can_dia:g} x len {config.can_length:g} mm)",
-        f"  total length {config.total_length:.1f} mm, {n} segments "
-        f"@ {config.seg_length:.1f} mm each",
+        seg_line,
         f"  capacity {config.capacity} cans overall "
         f"(~{config.cans_in_segment(0)} per segment, nominal split)",
-        f"  joint: {joint_desc}, "
+        f"  slope {config.slope_deg:g} deg, side pattern {config.side_pattern}, "
+        f"joint: {joint_desc}, "
         f"stack: {'on' if config.stack else 'off'}, "
         f"gridfinity base: {'on' if config.gridfinity_base else 'off'}",
     ]

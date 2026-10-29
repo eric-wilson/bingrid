@@ -1415,6 +1415,15 @@ class CanDispenserConfig:
             )
         # at least one segment must physically fit the plate (roll axis) AND
         # hold a can:
+        # NOTE (defensively unreachable under the X-frame): any plate too small
+        # to hold one can along X also fails the cross-section width guard
+        # (outer_width > usable_y) or the height guard (outer_height >
+        # usable_min) above, both of which fire FIRST. Because outer_height =
+        # 2*wall + can_dia + 2*clearance + slope_rise always exceeds the one-can
+        # X threshold (column_reserve_x + pitch_x = 2*wall + can_dia +
+        # clearance), no plate reaches cans_per_plate < 1 without first tripping
+        # width/height. The check is kept defensively; the CLI test therefore
+        # asserts the width/height-guard string (not this one) for a tiny plate.
         if self.cans_per_plate < 1:
             raise ValueError(
                 "plate too small for even one can of this size; increase the "
