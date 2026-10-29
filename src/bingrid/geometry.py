@@ -1390,23 +1390,29 @@ class SidePatternFeature(DispenserFeature):
         x0: float, x1: float, z0: float, z1: float, y_depth: float
     ) -> "List[cq.Workplane]":
         """Vertical rounded-rect slots, ``PATTERN_CELL`` wide on a
-        ``PATTERN_CELL + PATTERN_WALL`` step, full interior height."""
+        ``PATTERN_CELL + PATTERN_WALL`` step, full interior height.
+
+        Each slot is a true stadium (``slot2D``: full-round ends) rather than a
+        rect filleted to ``r - 1e-6``; that near-full fillet leaves a ~1e-6 mm
+        flat sliver which tessellates into a broken, non-watertight mesh."""
         tools: "List[cq.Workplane]" = []
         step = PATTERN_CELL + PATTERN_WALL
         slot_h = z1 - z0
+        if slot_h <= PATTERN_CELL:
+            return tools
         x = x0 + PATTERN_CELL / 2.0
         while x + PATTERN_CELL / 2.0 <= x1:
             slot = (
                 cq.Workplane("XZ")
-                .rect(PATTERN_CELL, slot_h)
+                .slot2D(slot_h, PATTERN_CELL, angle=90)
                 .extrude(y_depth)
+                # The XZ-plane extrude grows toward -Y, so recenter by +y_depth/2
+                # to span y = [-y_depth/2, +y_depth/2] (centered on 0) and punch
+                # BOTH side walls; a -y_depth/2 shift lands the tool off the part.
                 .translate(
-                    (x, -y_depth / 2.0, z0 + slot_h / 2.0)
+                    (x, y_depth / 2.0, z0 + slot_h / 2.0)
                 )
             )
-            r = min(PATTERN_CELL, slot_h) / 2.0
-            if r > 0:
-                slot = slot.edges("|Y").fillet(min(r - 1e-6, PATTERN_CELL / 2.0))
             tools.append(slot)
             x += step
         return tools
@@ -1433,7 +1439,10 @@ class SidePatternFeature(DispenserFeature):
                     cq.Workplane("XZ")
                     .polygon(6, circ)
                     .extrude(y_depth)
-                    .translate((x, -y_depth / 2.0, z))
+                    # The XZ-plane extrude grows toward -Y; recenter by
+                    # +y_depth/2 so the tool spans y = [-y_depth/2, +y_depth/2]
+                    # (centered on 0) and punches BOTH side walls.
+                    .translate((x, y_depth / 2.0, z))
                 )
                 tools.append(hexa)
                 x += col_step
