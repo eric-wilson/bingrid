@@ -21,6 +21,8 @@
 #   --slope-deg      floor slope toward the front, degrees (0<slope<30; def 2.0)
 #   --fit            snug / normal / loose clearance preset (default normal)
 #   --side-pattern   side-wall cutout: hex (default) / slots / solid
+#   --scale          working-miniature scale 0<S<=1 (0.25 or 1/4); layout
+#                    (piece count) stays full-size (default 1)
 #   --no-stack       disable the vertical stacking interface
 #   --gridfinity-base add a Gridfinity foot base (default: plain flat bottom)
 #   --output-dir     output folder (default .output)
@@ -67,6 +69,22 @@ bingrid can --type soda --total-length 16in --slope-deg 3 \
 bingrid can --type soda --total-length 16in --slope-deg 8 \
     --output-dir "$OUT" --name can_soda_16in_slope8
 
+# --- Scaled working-miniature prototypes (--scale) -------------------------
+# 1/4-scale prototypes to test fit, stacking and rolling. The real shelf's
+# segmentation is kept (16in -> 2 pieces, 22in -> 3 pieces) even though the
+# miniature would fit one plate; walls/features are clamped to printable
+# minimums and clearances stay full-size (see the summary). Default names
+# carry the scale tag, e.g. can_soda_406mm_scale0.25_seg1of2.
+OUT_SCALE="../.output/can-scale-samples"
+mkdir -p "$OUT_SCALE"
+bingrid can --type soda --total-length 16in --scale 0.25 \
+    --output-dir "$OUT_SCALE"
+bingrid can --type soda --total-length 22in --scale 0.25 \
+    --output-dir "$OUT_SCALE"
+bingrid can --type chunky --total-length 16in --scale 0.25 \
+    --output-dir "$OUT_SCALE"
 echo ""
 echo "Wrote can-storage samples to src/$OUT :"
 ls -la "$OUT"
+echo "Wrote scaled prototypes to src/$OUT_SCALE :"
+ls -la "$OUT_SCALE"

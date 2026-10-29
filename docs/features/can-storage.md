@@ -782,6 +782,7 @@ raw-dims flags, so precheck/build_config never inspect raw argv.
 | 9 | `slope_deg` | `--slope-deg` | FLOAT | `5.0` | — | — | floor slope toward the front, degrees (cans roll forward); `0 < slope_deg < 30` |
 | 10 | `fit` | `--fit` | CHOICE | `normal` | `("snug","normal","loose")` | — | clearance preset: snug 0.25 / normal 0.40 / loose 0.60 mm (lane + joint) |
 | 11 | `side_pattern` | `--side-pattern` | CHOICE | `hex` | `("hex","slots","solid")` | — | side-wall cutout pattern: honeycomb `hex` (default), vertical `slots`, or `solid` full walls |
+| 11a | `scale` | `--scale` | STR | `"1"` | — | — | working-miniature scale, `0 < S <= 1` (`0.25` or `1/4`); layout stays full-size (see "Scaled prototypes (`--scale`)") |
 | 12 | `stack` | `--no-stack` | BOOL | `True` | `NEGATIVE_OFF` (no `negative_flag`) | — | disable the vertical stacking interface |
 | 13 | `gridfinity_base` | `--gridfinity-base` | BOOL | `False` | `POSITIVE_ON` | — | add a Gridfinity foot base under a flat pad (default: plain sloped floor) |
 | 14 | `output_dir` | `--output-dir` | PATH | `Path(".output")` | — | — | directory for STL/STEP output |
@@ -917,7 +918,124 @@ The shipped script already carries the two required targets (16in / 22in soda)
 plus illustrative `--count`, `--type chunky`, and `--gridfinity-base` lines;
 it is kept. A follow-up edit may add a `--side-pattern slots` and a
 `--slope-deg` example to show the new controls, but the required 16in/22in lines
-stand.
+stand. An `OUT_SCALE` block writes the three `--scale 0.25` prototypes (16in
+soda, 22in soda, 16in chunky) to `.output/can-scale-samples/`.
+
+## Scaled prototypes (`--scale`)
+
+`--scale S` (`0 < S <= 1`, default `1`) builds a **working miniature** of a real
+shelf, so you can print a cheap 1/4-scale prototype to test fit, stacking and
+rolling before committing to the full-size print. `S` is a decimal with at most
+4 significant digits (`0.25`) or a fraction (`1/4`); anything else (0,
+negatives, > 1, `1/0`, junk) exits 2 with
+`--scale: must be a number or fraction in (0, 1], e.g. 0.25 or 1/4 (got '…')`.
+`--scale 1` is exactly today's full-size build (same config object, geometry,
+file names and summary).
+
+**Layout is computed at full size.** The real shelf is resolved first as the
+normal `CanDispenserConfig` (real can, real `--total-length` / `--count`, real
+`--plate` / `--plate-margin`) and must itself be valid. It owns the segment
+count, seam positions, capacity and the plate checks. The miniature keeps the
+**same number of pieces**: a 16in soda shelf is 2 pieces at full size, so it is
+2 pieces at 1/4 scale even though the miniature would fit one plate; 22in soda
+is 3 pieces. Each printed segment is `S x` the full-size segment, and each
+segment's floor base is `S x` the full-size base, so the ramp stays continuous
+across the seams.
+
+**Everything scales uniformly, including the slope.** Lengths, the can lane,
+heights, lip height, back stop, pattern cells, dovetail, detent and stack lip are
+all `x S`. Uniform scaling preserves angles, so **the slope angle is unchanged**
+(2° stays 2°) while the rise and the shelf height scale with S.
+
+**Printable minimums (the "working" part).** The miniature is not an exact
+copy. Every feature is `x S` and then clamped to a named minimum in `config.py`
+(the user's printer is a Bambu Lab P1S with a 0.4 mm nozzle):
+
+| Feature | Rule | Constant |
+|---|---|---|
+| wall (shell wall, floor over the recess/socket, top rail, back stop, front-lip thickness, corner fillet) | `max(wall*S, 0.8)` | `MIN_PRINT_WALL = 0.8` (2 x nozzle) |
+| front lip height | `min(max(lip*S, 1.5), can radius)`; the can-radius cap wins (a taller lip traps the can) | `MIN_FRONT_LIP = 1.5` |
+| stack lip | `max(lip*S, 0.8)`; recess = lip + clearance, slab = wall + recess | `MIN_STACK_LIP = 0.8` |
+| stack lug inset | `max(4*S, wall + clearance + 0.8)` (keeps a 0.8 mm flat bearing strip past the wall) | `MIN_PRINT_WALL` |
+| pattern cell (hex flat / slot width) | `max(12*S, 3.0)` (the pattern is coarsened) | `MIN_PATTERN_CELL = 3.0` |
+| pattern border frame, slot web | `max(2*S, 0.8)` | `MIN_PRINT_WALL` |
+| hex web | solved so the **measured** rib between neighbouring hexes is >= 0.8 mm (cell 3.0 → web 1.41) | `MIN_PRINT_WALL` |
+| dovetail width / depth / flare | `max(14S, 6.0)` / `max(5S, 2.0)` / `max(2S, 1.0)` (flare > the loose clearance, so it still locks) | `MIN_DOVETAIL_*` |
+| joint cap | `max(6S, depth + 0.8)` | `MIN_PRINT_WALL` |
+| detent diameter / depth | `max(4S, 1.5)` / `max(1S, 0.4)` | `MIN_DETENT_DIA`, `MIN_DETENT_DEPTH` |
+
+**Clearances are not scaled.** The lane/can fit, the dovetail slide fit and the
+stack-recess clearance all stay at the full-size `--fit` value (snug 0.25 /
+normal 0.40 / loose 0.60 mm). Clearance is a property of the printer's
+tolerance, not of the design's proportions, so the pieces still slide, snap,
+stack and roll a scaled test can (a can `S x` the real one). Because clearances
+and printable minimums do not shrink, the miniature lane can hold fewer scaled
+test cans than the full shelf holds real cans; the summary prints both.
+
+**Side pattern fallback.** After coarsening, the factory counts the cells the
+geometry will actually cut on every segment (the same placement code the
+geometry uses). If any segment would get 0 cells, the whole shelf switches to
+`solid` and the summary reports it, e.g.
+`side pattern hex -> solid (segment 1 of 1 fits 0 cells at cell 3 mm)`. A
+pattern never silently vanishes.
+
+**Guards re-run at the scaled dimensions.** Every `CanDispenserConfig` guard runs
+again on the miniature (with clamped walls/joint and unscaled clearances), plus
+one new guard for split shelves: the dovetail must fit the scaled cross-section
+with 0.8 mm each side. A failure exits 2 with the guard's message prefixed and an
+extra hint, e.g. `--scale 0.05: slope too shallow for the dovetail joint; raise
+--slope-deg; or raise --scale`. With `--no-stack` the floor slab loses the recess
+depth, so the dovetail tab is thinner: 16in soda at 0.25 only builds with
+`--fit snug`, and the error adds `or keep stacking on (its recess thickens the
+joint slab), or use --fit snug`. Raising `--slope-deg` also works but moves the
+prototype away from the real shelf.
+
+**Gridfinity.** `--gridfinity-base` mates a full-size 42 mm baseplate, so it is
+rejected with `--scale < 1` (exit 2).
+
+**Naming.** Default names carry the full-size type and length plus the scale
+tag: `can_soda_406mm_scale0.25_seg1of2`. The tag is `S` at 4 significant digits,
+so `1/3` → `scale0.3333`. With `--name` the scale tag is not added; include it
+yourself.
+
+**Summary.** At `S < 1`:
+
+```
+Built can dispenser: soda (dia 66 x len 115 mm) -- 1/4-scale prototype
+  1/4-scale prototype of a 406.4 mm shelf, 2 pieces as at full size (layout computed at full size)
+  full size: 2 segments @ 203.2 mm, capacity 6 cans; printed: 2 segments @ 50.8 mm, height 23.6 mm, lane holds 5 test cans of dia 16.5 mm (clearances full-size)
+  slope 2 deg (unchanged by scale), side pattern hex, joint: dovetail (snap-detent), stack: on, gridfinity base: off
+  printable minimums applied:
+    wall 0.5 -> 0.8 mm (MIN_PRINT_WALL)
+    stack lip 0.5 -> 0.8 mm (MIN_STACK_LIP)
+    stack inset 1 -> 2 mm (wall + clearance + MIN_PRINT_WALL)
+    pattern border 0.5 -> 0.8 mm (MIN_PRINT_WALL)
+    hex web 0.5 -> 1.41 mm (MIN_PRINT_WALL, measured rib)
+    dovetail width 3.5 -> 6 mm (MIN_DOVETAIL_WIDTH)
+    dovetail depth 1.25 -> 2 mm (MIN_DOVETAIL_DEPTH)
+    dovetail flare 0.5 -> 1 mm (MIN_DOVETAIL_FLARE)
+    joint cap 1.5 -> 2.8 mm (dovetail depth + MIN_PRINT_WALL)
+    detent dia 1 -> 1.5 mm (MIN_DETENT_DIA)
+    detent depth 0.25 -> 0.4 mm (MIN_DETENT_DEPTH)
+  clearances kept full-size: 0.40 mm (fit normal: lane, dovetail, stack recess)
+  wrote …
+```
+
+The label is `1/n-scale` when `1/S` is a whole number, else e.g. `0.3x-scale`.
+Joint clamps are listed only for split shelves, stack clamps only with stacking
+on, and pattern clamps only for a hex/slots pattern.
+
+**Implementation.** `ScaledCanDispenserConfig(CanDispenserConfig)` carries the
+scaled dims, the clamped feature sizes, `scale`, `adjustments` and the full-size
+`layout`; it pins `segment_count` / `seg_length` to the layout. The factory
+`scaled_can_config(full, S)` builds it (and returns `full` itself at `S = 1`).
+The unchanged `CanDispenser` pipeline builds from it: there is no post-hoc mesh
+scaling, because that would also scale the clearances. Tests:
+`tests/test_can_scale.py` (fast) and `tests/test_can_scale_integration.py`
+(meshes measured with `MeshInspector`). Out of scope: an "exact miniature" with
+no minimums. Known full-size quirk left as is (changing it would change `S = 1`
+geometry): the full-size hex lattice's diagonal rib is about 0.01 mm; scaled
+builds solve their hex web from the measured rib instead.
 
 ## Test plan (self-contained; no sample files)
 
