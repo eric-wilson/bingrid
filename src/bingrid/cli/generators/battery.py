@@ -29,6 +29,13 @@ from . import holder
 # 1.6 mm CR2016 leaves a real cavity to drop into.
 MIN_POCKET_DEPTH = 2.5
 
+# Default share of a cell's vertical extent sunk into its pocket. A cell sunk
+# almost its full length (the holder's flat 6 mm proud) is hard to pinch out
+# with fingertips, so by default only 2/3 of the cell sits in the pocket and the
+# remaining 1/3 stands proud of the rim to grab. Applies only when --proud is
+# left unset (auto); an explicit --proud or --pocket-depth always wins.
+POCKET_DEPTH_FRACTION = 2.0 / 3.0
+
 # The item-dimension flags the preset replaces: dropped from the battery option
 # list so the battery CLI never exposes a raw --item-* flag. ``orientation`` and
 # ``item_thickness`` are preset-driven too (a known cell knows whether it stands
@@ -46,15 +53,31 @@ _TYPE_OPTION = OptionSpec(
 )
 
 
+# Battery's --proud: same dest/flag as holder's, but defaulting to None (auto)
+# so build_config can size it from the cell (see POCKET_DEPTH_FRACTION). A None
+# default is the only way to tell "left unset" from "typed 6.0" at build time.
+_PROUD_OPTION = OptionSpec(
+    "proud", "--proud", OptionType.FLOAT,
+    "mm the cell stands above the wall (default: auto -- 1/3 of the cell's "
+    "length, so the pocket holds 2/3 and the top is easy to grab)",
+    default=None,
+)
+
+
 def _build_options() -> "tuple[OptionSpec, ...]":
     """Holder's options minus the raw item flags, plus a leading ``--type``.
 
     The ``--type`` CHOICE is inserted just after holder's ``--x``/``--y`` so it
     reads near the front of the menu; every other holder option is kept verbatim
     (including ``--pocket-shape``, whose value is overridden by the preset in
-    ``build_config`` -- it is kept only so the gate structure stays identical).
+    ``build_config`` -- it is kept only so the gate structure stays identical),
+    except ``--proud``, which is swapped IN PLACE for :data:`_PROUD_OPTION` so a
+    battery tray defaults to a grabbable 2/3-depth pocket.
     """
-    kept = [o for o in holder.OPTIONS if o.dest not in _REMOVED_DESTS]
+    kept = [
+        _PROUD_OPTION if o.dest == "proud" else o
+        for o in holder.OPTIONS if o.dest not in _REMOVED_DESTS
+    ]
     # Insert --type right after the leading --x/--y pair (index 2 in holder's
     # order); fall back to the front if that shape ever changes.
     insert_at = 0
@@ -89,6 +112,17 @@ def build_config(args: Namespace) -> HolderConfig:
     # dimension is ``item_dia`` (kept above). A flat cell carries no thickness.
     args.orientation = preset.orientation
     args.item_thickness = preset.height if preset.orientation == "upright" else None
+
+    # Auto proud (--proud left unset): sink POCKET_DEPTH_FRACTION of the cell's
+    # VERTICAL extent and let the rest stand proud. A flat cell stands on its
+    # length (``height``); an upright coin stands on its diameter (``item_dia``),
+    # the same standing dimension holder's units auto-fit and pocket depth use.
+    if args.proud is None:
+        if preset.orientation == "upright":
+            vertical = preset.item_dia if preset.shape == "round" else preset.item_d
+        else:
+            vertical = preset.height
+        args.proud = vertical * (1.0 - POCKET_DEPTH_FRACTION)
 
     # Coin-cell proud clamp (FLAT ONLY): a thin FLAT cell (e.g. CR2016 at 1.6 mm
     # lying down) would otherwise resolve a non-positive pocket depth under the

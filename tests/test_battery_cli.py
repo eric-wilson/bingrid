@@ -51,6 +51,43 @@ def test_aa_builds_round_full_height_config(app_mod):
     assert cfg.bin.height_units > 3
 
 
+# --- default pocket depth: 2/3 of the cell, 1/3 proud to grab ---------------
+
+@pytest.mark.parametrize("cell, length", [("AA", 50.5), ("AAA", 44.5),
+                                          ("9V", 48.5), ("18650", 65.2)])
+def test_default_pocket_depth_is_two_thirds_of_cell(app_mod, cell, length):
+    args = _parse(app_mod, ["--type", cell])
+    cfg = _battery_spec().build_config(args)
+    assert cfg.resolved_pocket_depth == pytest.approx(length * 2 / 3)
+    assert cfg.proud == pytest.approx(length / 3)
+
+
+def test_upright_coin_default_depth_is_two_thirds_of_diameter(app_mod):
+    args = _parse(app_mod, ["--type", "CR2032"])
+    cfg = _battery_spec().build_config(args)
+    assert cfg.resolved_pocket_depth == pytest.approx(20.0 * 2 / 3)
+
+
+def test_explicit_proud_overrides_auto_depth(app_mod):
+    args = _parse(app_mod, ["--type", "AA", "--proud", "6"])
+    cfg = _battery_spec().build_config(args)
+    assert cfg.resolved_pocket_depth == pytest.approx(50.5 - 6.0)
+
+
+def test_explicit_pocket_depth_overrides_auto_depth(app_mod):
+    args = _parse(app_mod, ["--type", "AA", "--pocket-depth", "20"])
+    cfg = _battery_spec().build_config(args)
+    assert cfg.resolved_pocket_depth == pytest.approx(20.0)
+
+
+def test_shallower_default_shrinks_aa_bin(app_mod):
+    auto = _battery_spec().build_config(_parse(app_mod, ["--type", "AA"]))
+    old = _battery_spec().build_config(
+        _parse(app_mod, ["--type", "AA", "--proud", "6"])
+    )
+    assert auto.bin.height_units < old.bin.height_units
+
+
 @pytest.mark.parametrize("coin", ["CR2032", "CR2025", "CR2016"])
 def test_coin_cells_build_with_positive_pocket_depth(app_mod, coin):
     args = _parse(app_mod, ["--type", coin])
