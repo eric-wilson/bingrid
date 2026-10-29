@@ -80,8 +80,8 @@ OPTIONS = (
     OptionSpec(
         "slope_deg", "--slope-deg", OptionType.FLOAT,
         "floor slope toward the front, degrees (cans roll forward); "
-        "0 < slope < 30 (default: 5.0)",
-        default=5.0,
+        "0 < slope < 30 (default: 2.0)",
+        default=2.0,
     ),
     OptionSpec(
         "fit", "--fit", OptionType.CHOICE,
@@ -110,12 +110,12 @@ OPTIONS = (
     ),
     OptionSpec(
         "gridfinity_base", "--gridfinity-base", OptionType.BOOL,
-        "add a Gridfinity foot base under a flat pad (default: plain sloped "
-        "floor)",
+        "add a Gridfinity foot base under the front segment (default: plain "
+        "flat bottom)",
         default=False, bool_style=BoolStyle.POSITIVE_ON,
         prompt_label="Gridfinity foot base",
-        prompt_help="add a Gridfinity foot base under a flat pad "
-        "(default: plain sloped floor)",
+        prompt_help="add a Gridfinity foot base under the front segment "
+        "(default: plain flat bottom)",
     ),
     OptionSpec(
         "output_dir", "--output-dir", OptionType.PATH,

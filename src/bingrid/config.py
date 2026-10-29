@@ -1365,7 +1365,8 @@ class CanDispenserConfig:
     can_length: float              # can length, mm (lane-width axis, Y)
     wall: float = 2.0              # shell / floor wall thickness, mm
     fit: str = "normal"            # snug / normal / loose -> lane + joint clearance
-    slope_deg: float = 5.0         # floor slope toward the front, degrees
+    slope_deg: float = 2.0         # floor slope toward the front, degrees
+                                   # (low-profile default; raise if cans stall)
     side_pattern: str = "hex"      # "hex" / "slots" / "solid" side-wall cutout
     # exactly one driver is set by the generator; the other stays None:
     total_length_mm: "float | None" = None   # resolved mm (from parse_length_mm)
@@ -1407,8 +1408,10 @@ class CanDispenserConfig:
             )
         # SEPARATE height guard (the height folds in the slope rise, so a steep
         # --slope-deg / long shelf -- not just a big can -- can trip it; name
-        # those causes):
-        if self.outer_height > self.plate.usable_min + 1e-9:
+        # those causes). Checked against shelf_height: every segment of a split
+        # shelf is built to that shared flat-top height, so it IS the tallest
+        # printed part (== outer_height for a single piece):
+        if self.shelf_height > self.plate.usable_min + 1e-9:
             raise ValueError(
                 "dispenser too tall for the plate; reduce the can size, lower "
                 "--slope-deg, shorten the shelf, or enlarge the plate"
@@ -1487,6 +1490,21 @@ class CanDispenserConfig:
         slope rise. Slope-inclusive per design Finding 1; the stack lip sits ON
         the top rail and adds no height."""
         return self.wall + self.lane_bore + self.top_rail + self.slope_rise_x
+
+    @property
+    def shelf_height(self) -> float:
+        """Built Z height of EVERY segment, mm = outer_height +
+        (segment_count - 1) * slope_rise_x.
+
+        The floor is one continuous ramp across the whole shelf, so the back
+        segment's floor sits ``(segment_count - 1) * slope_rise_x`` higher than
+        the front segment's. Every segment keeps its footprint on z = 0 (the
+        floor slab thickens up the ramp) and is built to this ONE shared height,
+        so the top is flat across the whole shelf and any two shelves with the
+        same seg_length / segment_count stack and register. The back segment has
+        exactly ``lane_bore`` of clearance at its back; segments further forward
+        have extra headroom. Equals ``outer_height`` for a single piece."""
+        return self.outer_height + (self.segment_count - 1) * self.slope_rise_x
 
     @property
     def front_lip_z(self) -> float:

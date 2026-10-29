@@ -81,12 +81,70 @@ def test_outer_height_terms(config_mod):
     )
 
 
+def test_default_slope_is_low_profile_two_degrees(config_mod):
+    assert _dispenser(config_mod, total_length_mm=406.4).slope_deg == 2.0
+
+
 def test_outer_height_soda_16in_worked(config_mod):
-    # seg_length 203.2 at 5 deg -> slope_rise_x ~ 17.77, outer_height ~ 88.6.
+    # Default 2 deg: seg_length 203.2 -> slope_rise_x ~ 7.10, outer_height ~ 77.9.
     d = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm("16in"))
     assert d.seg_length == pytest.approx(203.2)
-    assert d.slope_rise_x == pytest.approx(17.77, abs=0.05)
-    assert d.outer_height == pytest.approx(88.6, abs=0.1)
+    assert d.slope_rise_x == pytest.approx(7.10, abs=0.05)
+    assert d.outer_height == pytest.approx(77.9, abs=0.1)
+    # An explicit 5 deg keeps the original worked numbers.
+    d5 = _dispenser(config_mod, total_length_mm=406.4, slope_deg=5.0)
+    assert d5.slope_rise_x == pytest.approx(17.77, abs=0.05)
+    assert d5.outer_height == pytest.approx(88.6, abs=0.1)
+
+
+@pytest.mark.parametrize(
+    "length,shelf",
+    [("200", 77.8), ("16in", 85.0), ("22in", 90.3)],
+)
+def test_shelf_height_default_slope_worked(config_mod, length, shelf):
+    # Default 2 deg soda, equal-height split: shelf_height = wall + lane_bore +
+    # top_rail + total_length * tan(slope) = 70.8 + L * tan(2 deg). The built
+    # part adds the 2 mm stack lip on top: 79.8 / 87.0 / 92.3 mm.
+    d = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm(length))
+    assert d.shelf_height == pytest.approx(shelf, abs=0.05)
+    assert d.shelf_height == pytest.approx(
+        70.8 + d.total_length * math.tan(math.radians(2.0))
+    )
+
+
+def test_shelf_height_flat_top_worked(config_mod):
+    # Every segment of a split shelf is built to ONE shared flat-top height so
+    # the shelf stacks: outer_height + (segment_count - 1) * slope_rise_x.
+    # (Explicit 5 deg here so the pre-change worked numbers stay pinned.)
+    d16 = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm("16in"),
+                     slope_deg=5.0)
+    assert d16.shelf_height == pytest.approx(d16.outer_height + d16.slope_rise_x)
+    assert d16.shelf_height == pytest.approx(106.4, abs=0.1)
+    d22 = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm("22in"),
+                     slope_deg=5.0)
+    assert d22.segment_count == 3
+    assert d22.shelf_height == pytest.approx(
+        d22.outer_height + 2 * d22.slope_rise_x
+    )
+    assert d22.shelf_height == pytest.approx(119.7, abs=0.1)
+
+
+def test_shelf_height_single_piece_equals_outer_height(config_mod):
+    d = _dispenser(config_mod, total_length_mm=200.0)
+    assert d.segment_count == 1
+    assert d.shelf_height == pytest.approx(d.outer_height)
+
+
+def test_guard_too_tall_checks_shelf_height(config_mod):
+    # Per-segment outer_height fits usable_min, but the shared flat-top
+    # shelf_height of a long split shelf does not -> the height guard fires.
+    kw = dict(can_dia=120.0, can_length=60.0, slope_deg=20.0)
+    probe = _dispenser(config_mod, total_length_mm=236.0, **kw)
+    assert probe.shelf_height < 236.0
+    with pytest.raises(ValueError, match="dispenser too tall for the plate"):
+        cfg = _dispenser(config_mod, total_length_mm=236.0 * 3, **kw)
+        # Only reached if the guard failed to fire; show the failing numbers.
+        pytest.fail(f"outer {cfg.outer_height} shelf {cfg.shelf_height}")
 
 
 def test_steeper_slope_raises_outer_height(config_mod):

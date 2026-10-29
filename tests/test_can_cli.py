@@ -296,7 +296,7 @@ def test_slope_and_side_pattern_schema():
     slope = _opt(spec, "slope_deg")
     assert slope.flag == "--slope-deg"
     assert slope.type.name == "FLOAT"
-    assert slope.default == pytest.approx(5.0)
+    assert slope.default == pytest.approx(2.0)
     side = _opt(spec, "side_pattern")
     assert side.flag == "--side-pattern"
     assert side.type.name == "CHOICE"

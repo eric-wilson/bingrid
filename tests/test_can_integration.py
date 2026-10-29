@@ -11,32 +11,36 @@ anything under ``samples/``.
 Coordinate frame of one built segment (local, un-normalized):
     * X in ``[0, seg_length]`` -- the roll axis, front (x=0) to back.
     * Y centered on 0, span ``outer_width`` -- the lane width.
-    * Z in ``[bottom_z, outer_height]`` -- bottom_z == 0.
-    * floor top rises from ``front_floor_top`` at x=0 to
-      ``front_floor_top + slope_rise_x`` at x=seg_length, where
-      ``front_floor_top = outer_height - top_rail - lane_bore``.
+    * Z in ``[bottom_z, shelf_height]`` -- bottom_z == 0. EVERY segment of a
+      split shelf stands on z=0 and shares the flat-top ``shelf_height``; the
+      floor slab thickens up the ramp so the floor is one continuous ramp.
 
 ``MeshInspector.load(path)`` normalizes (centers XY, drops base to z=0) by
 default; pass ``normalize=False`` when a test needs the solid's own local X/Z
 coordinates (slices near a known x, or z measured from bottom_z).
 
-Two measured facts about the built solids these tests rely on:
-    * The sloped-floor solid over-fills ~1 mm below ``bottom_z`` (``z = -1``) so
-      the ramp underside is watertight, so the Z extent is ~``outer_height + 1``
-      and the plain-floor bottom bound is ``z = -1`` (not exactly 0).
-    * ``SliceProfile.outer`` / ``hole_extents`` order the two in-plane axes as
-      trimesh projects them: an X-slice reads ``(Z, Y)``, a Y-slice ``(Z, X)``,
-      a Z-slice ``(X, Y)``. ``_slice_zy`` / ``_slice_zx`` name those so the
-      assertions read clearly.
+Absolute elevations (floor top, lane ceiling) are MEASURED by sampling a
+vertical column of points against the watertight mesh (``_lane_void``), never
+re-derived from the config, so a geometry defect cannot hide behind the same
+arithmetic the geometry used.
+
+``SliceProfile.outer`` / ``hole_extents`` order the two in-plane axes as
+trimesh projects them: an X-slice reads ``(Z, Y)``, a Y-slice ``(Z, X)``.
+``_xslice_zy`` / ``_yslice_zx`` name those so the assertions read clearly.
 """
 import math
 
+import numpy as np
 import pytest
 
 from bingrid.cans import PRESETS, preset_names
 from bingrid.config import CanDispenserConfig, CanJointConfig
 
 pytestmark = pytest.mark.integration
+
+SODA = dict(can_dia=66.0, can_length=115.0)
+L16 = 406.4  # 16in
+L22 = 558.8  # 22in
 
 
 def _can():
@@ -65,24 +69,22 @@ def _inspector(path, *, normalize=True):
     return MeshInspector.load(path, normalize=normalize)
 
 
-UNDERFILL = 1.0  # the sloped floor over-fills 1 mm below bottom_z
-
-
-def _front_floor_top(cfg):
-    """Floor-top elevation at the segment's local front (x=0), from z=0."""
-    return cfg.bottom_z + cfg.outer_height - cfg.top_rail - cfg.lane_bore
+def _local(gridfinity, tmp_path, cfg, seg, name):
+    """Build + export one segment; return (model, un-normalized inspector)."""
+    model, paths = _export_seg(gridfinity, tmp_path, cfg, seg, name)
+    return model, _inspector(paths[0], normalize=False)
 
 
 def _expected_x_extent(cfg, seg):
     """Expected X bounding extent of one built segment.
 
     The shell itself spans ``seg_length`` in X. A ``male_pos`` segment UNIONS a
-    dovetail rail projecting ``connector.depth`` past its back face, tipped by a
+    dovetail tab projecting ``connector.depth`` past its back face, tipped by a
     snap-detent dome ``detent_depth`` further out, so its X extent grows by that
     reach (the female socket on ``female_neg`` is a CUT and adds nothing).
     """
     extra = 0.0
-    if seg.male_pos:
+    if seg.male_pos and cfg.joint.style == "dovetail":
         extra = cfg.joint.connector.depth + cfg.joint.detent_depth
     return seg.length + extra
 
@@ -102,6 +104,37 @@ def _xslice_hole_z(sl, i=0):
     return sl.hole_extents[i][0]
 
 
+def _lane_void(insp, x, y=0.0, step=0.1):
+    """MEASURED (floor_top, ceiling) of the lane at ``(x, y)``.
+
+    Samples a vertical column of points through the watertight mesh and
+    returns the bottom and top of the TALLEST empty run that is bounded by
+    solid above and below -- the rolling lane between the floor top and the
+    top rail. Absolute Z in the segment's own frame (bottom on z=0)."""
+    zmin, zmax = insp.bounds[0][2], insp.bounds[1][2]
+    zs = np.arange(zmin + step / 2, zmax, step)
+    pts = np.column_stack([np.full_like(zs, x), np.full_like(zs, y), zs])
+    inside = insp.mesh.contains(pts)
+    best = None
+    run_start = None
+    for i, solid in enumerate(inside):
+        if not solid and run_start is None:
+            run_start = i
+        elif solid and run_start is not None:
+            if run_start > 0:  # bounded below by solid
+                lo, hi = zs[run_start] - step / 2, zs[i] - step / 2
+                if best is None or (hi - lo) > (best[1] - best[0]):
+                    best = (lo, hi)
+            run_start = None
+    assert best is not None, f"no bounded lane void at x={x}, y={y}"
+    return best
+
+
+def _bodies(insp):
+    """Connected mesh components (a floating rail / lip / foot shows as >1)."""
+    return len(insp.mesh.split(only_watertight=False))
+
+
 # --- (a) every preset builds a watertight solid with the right bbox ---------
 
 @pytest.mark.parametrize("type_name", list(preset_names()))
@@ -109,90 +142,220 @@ def test_every_preset_builds_watertight_with_slope_bbox(
     gridfinity, tmp_path, type_name
 ):
     preset = PRESETS[type_name]
-    # stack=False keeps the Z extent to the shell + floor underfill (the stack
-    # lip rides at the per-segment floor_base_z and would otherwise add a tall
-    # thin lug that inflates the Z extent).
+    # stack=False keeps the Z extent to the shell (no lip proud of the top).
     cfg = CanDispenserConfig(can_dia=preset.diameter,
                              can_length=preset.length, count=4, stack=False)
     for seg in _segments(cfg):
         model, paths = _export_seg(gridfinity, tmp_path, cfg, seg,
                                    f"{type_name}_s{seg.index}")
         assert model.val().isValid()
+        assert len(model.solids().vals()) == 1
         insp = _inspector(paths[0])
         assert insp.is_watertight
         ex, ey, ez = insp.extents
-        # Slope-inclusive outer_height (Finding 1): the Z extent folds in the
-        # per-segment slope rise, NOT just wall + lane_bore + top_rail, plus the
-        # ~1 mm floor underfill. The X extent is seg_length plus any dovetail-
-        # rail reach on a split segment.
+        # Every segment is built to the shared flat-top shelf_height (which
+        # folds in the slope rise of the whole shelf, Finding 1 + ramp model).
         assert ex == pytest.approx(_expected_x_extent(cfg, seg), abs=1.0)
         assert ey == pytest.approx(cfg.outer_width, abs=1.0)
-        assert ez == pytest.approx(cfg.outer_height + UNDERFILL, abs=1.0)
+        assert ez == pytest.approx(cfg.shelf_height, abs=0.5)
 
 
-# --- (b) single-piece shelf has flat seams; split shows the dovetail void ---
+# --- (a2) every exported segment is ONE connected solid ---------------------
 
-def test_single_piece_flat_seams_vs_split_rail_socket(gridfinity, tmp_path):
+@pytest.mark.parametrize(
+    "length,pattern,style,stack,gf_base",
+    [
+        (L22, "hex", "dovetail", True, False),     # middle seg: male + female
+        (L16, "slots", "dovetail", True, False),
+        (L16, "solid", "dovetail", False, False),
+        (L16, "hex", "clip", True, False),
+        (L16, "solid", "dovetail", True, True),    # gridfinity foot on front
+        (200.0, "hex", "dovetail", True, False),   # single piece
+    ],
+)
+def test_every_segment_is_one_connected_solid(
+    gridfinity, tmp_path, length, pattern, style, stack, gf_base
+):
+    cfg = CanDispenserConfig(**SODA, total_length_mm=length,
+                             side_pattern=pattern, stack=stack,
+                             gridfinity_base=gf_base,
+                             joint=CanJointConfig(style=style))
+    for seg in _segments(cfg):
+        model, insp = _local(gridfinity, tmp_path, cfg, seg, f"one_{seg.index}")
+        assert model.val().isValid()
+        assert len(model.solids().vals()) == 1, f"segment {seg.index}"
+        assert insp.is_watertight
+        assert _bodies(insp) == 1, f"segment {seg.index} mesh is disjoint"
+    if style == "clip" and cfg.segment_count > 1:
+        clip = gridfinity.CanDispenser(cfg).build_clip()
+        assert len(clip.solids().vals()) == 1
+        cp = gridfinity.ModelExporter(tmp_path).export(clip, cfg, name="clip1")
+        assert _bodies(_inspector(cp[0])) == 1
+
+
+# --- (b) vertical lane clearance >= lane_bore everywhere --------------------
+
+@pytest.mark.parametrize("length", [200.0, L16, L22])
+def test_lane_clearance_at_least_bore(gridfinity, tmp_path, length):
+    cfg = CanDispenserConfig(**SODA, total_length_mm=length,
+                             side_pattern="solid", stack=False)
+    for seg in _segments(cfg):
+        _m, insp = _local(gridfinity, tmp_path, cfg, seg, f"clr_{seg.index}")
+        # Front (just past the lip / seam), middle, back (just inside the
+        # back stop / seam) of every segment, on the centerline and near both
+        # side walls.
+        xs = (cfg.wall + 1.0, seg.length / 2.0, seg.length - cfg.wall - 1.0)
+        ys = (0.0, cfg.lane_width / 2.0 - 1.0, -cfg.lane_width / 2.0 + 1.0)
+        for x in xs:
+            for y in ys:
+                lo, hi = _lane_void(insp, x, y)
+                assert hi - lo >= cfg.lane_bore - 0.2, (
+                    f"seg {seg.index} x={x:.1f} y={y:.1f}: "
+                    f"clearance {hi - lo:.2f} < bore {cfg.lane_bore:.2f}"
+                )
+
+
+# --- (c) the floor is one continuous ramp across every seam -----------------
+
+def test_continuous_ramp_across_every_seam(gridfinity, tmp_path):
+    # Both meshes stand on z=0 in their own frames, exactly as they sit on a
+    # flat shelf, so absolute measured floor elevations compare directly.
+    cfg = CanDispenserConfig(**SODA, total_length_mm=L22,
+                             side_pattern="solid", stack=False)
+    segs = _segments(cfg)
+    assert len(segs) == 3
+    tan = math.tan(math.radians(cfg.slope_deg))
+    insps = [
+        _local(gridfinity, tmp_path, cfg, s, f"ramp_{s.index}")[1] for s in segs
+    ]
+    for k in range(len(segs) - 1):
+        # 1 mm either side of the seam: the ramp gains 2*tan over that gap.
+        back_floor = _lane_void(insps[k], segs[k].length - 1.0)[0]
+        next_front = _lane_void(insps[k + 1], 1.0)[0]
+        assert next_front - back_floor == pytest.approx(2 * tan, abs=0.3), (
+            f"sawtooth at seam {k}: {back_floor:.2f} -> {next_front:.2f}"
+        )
+        # Non-trivial: segment k+1's floor really sits a full rise higher.
+        front_k = _lane_void(insps[k], cfg.wall + 1.0)[0]
+        assert back_floor - front_k == pytest.approx(
+            (segs[k].length - cfg.wall - 2.0) * tan, abs=0.3
+        )
+    # Segment 0's floor starts one wall above the bed (solid slab under it).
+    first = _lane_void(insps[0], cfg.wall + 1.0)[0]
+    assert first == pytest.approx(cfg.wall + (cfg.wall + 1.0) * tan, abs=0.3)
+
+
+# --- (d) side-pattern cells never break through the floor -------------------
+
+@pytest.mark.parametrize("pattern", ["hex", "slots"])
+def test_side_pattern_never_breaks_floor(gridfinity, tmp_path, pattern):
+    kw = dict(**SODA, total_length_mm=L16, stack=False)
+    cfg_solid = CanDispenserConfig(side_pattern="solid", **kw)
+    cfg_pat = CanDispenserConfig(side_pattern=pattern, **kw)
+    for seg_s, seg_p in zip(_segments(cfg_solid), _segments(cfg_pat)):
+        _ms, solid = _local(gridfinity, tmp_path, cfg_solid, seg_s,
+                            f"fs_{seg_s.index}")
+        _mp, pat = _local(gridfinity, tmp_path, cfg_pat, seg_p,
+                          f"fp_{pattern}_{seg_p.index}")
+        # Y-slices through the floor+rail, inside the lane: the pattern tools
+        # span the full width, so any cell reaching the floor shows as a hole.
+        for y in (0.0, cfg_pat.lane_width / 2.0 - 0.5,
+                  -cfg_pat.lane_width / 2.0 + 0.5):
+            sl = pat.slice_at(y, "y")
+            assert sl is not None
+            assert sl.hole_count == 0, f"floor holed at y={y} seg {seg_p.index}"
+        # The measured rolling surface is identical to the solid build's (no
+        # cell dips into it) along the whole segment, next to the side wall.
+        y = cfg_pat.lane_width / 2.0 - 0.5
+        for frac in (0.1, 0.3, 0.5, 0.7, 0.9):
+            x = seg_p.length * frac
+            assert _lane_void(pat, x, y)[0] == pytest.approx(
+                _lane_void(solid, x, y)[0], abs=0.2
+            )
+
+
+# --- (e) a split shelf's tops all share one Z --------------------------------
+
+@pytest.mark.parametrize("stack", [False, True])
+def test_split_shelf_tops_share_z(gridfinity, tmp_path, stack):
+    cfg = CanDispenserConfig(**SODA, total_length_mm=L22,
+                             side_pattern="solid", stack=stack)
+    tops = []
+    for seg in _segments(cfg):
+        _m, insp = _local(gridfinity, tmp_path, cfg, seg, f"top_{seg.index}")
+        assert insp.bounds[0][2] == pytest.approx(0.0, abs=1e-3)
+        tops.append(insp.bounds[1][2])
+        # The top rail (lane ceiling) is level across the shelf too.
+        _lo, hi = _lane_void(insp, seg.length / 2.0)
+        assert hi == pytest.approx(cfg.shelf_height - cfg.top_rail, abs=0.2)
+    assert max(tops) - min(tops) == pytest.approx(0.0, abs=1e-3)
+    lip = min(3.0, cfg.wall) if stack else 0.0
+    assert tops[0] == pytest.approx(cfg.shelf_height + lip, abs=0.05)
+
+
+@pytest.mark.parametrize(
+    "length,height", [(200.0, 79.8), (L16, 87.0), (L22, 92.3)]
+)
+def test_default_slope_built_heights(gridfinity, tmp_path, length, height):
+    # Default 2 deg soda with the stack lip: every segment's measured Z extent
+    # is 72.8 + total_length * tan(2 deg) (equal-height split).
+    cfg = CanDispenserConfig(**SODA, total_length_mm=length,
+                             side_pattern="solid")
+    assert cfg.slope_deg == 2.0
+    for seg in _segments(cfg):
+        _m, insp = _local(gridfinity, tmp_path, cfg, seg, f"h_{seg.index}")
+        assert insp.extents[2] == pytest.approx(height, abs=0.1)
+
+
+# --- single-piece shelf has flat seams; split shows the dovetail tab --------
+
+def test_single_piece_flat_seams_vs_split_tab(gridfinity, tmp_path):
     # A 200 mm shelf fits one plate -> one segment, no interior seam -> both
     # male_pos and female_neg False -> no dovetail at either X end.
-    single = CanDispenserConfig(can_dia=66.0, can_length=115.0,
-                                total_length_mm=200.0, side_pattern="solid")
+    single = CanDispenserConfig(**SODA, total_length_mm=200.0,
+                                side_pattern="solid")
     segs = _segments(single)
     assert len(segs) == 1
     assert segs[0].male_pos is False and segs[0].female_neg is False
-    _m, p = _export_seg(gridfinity, tmp_path, single, segs[0], "single")
-    insp = _inspector(p[0], normalize=False)
+    _m, insp = _local(gridfinity, tmp_path, single, segs[0], "single")
     conn = single.joint.connector
-    # No male rail protrudes past the back seam face: a slice just BEYOND
-    # x = seg_length finds nothing (empty section) -> the back seam is flat.
     beyond = insp.slice_at(segs[0].length + conn.depth / 2.0, "x")
     assert beyond is None or beyond.solid_area == pytest.approx(0.0, abs=1e-6)
 
-    # The split case (406 mm -> 2 segments) DOES carry the joint: the front
-    # segment unions a male rail on its +X face (reaches past seg_length), so a
-    # slice just BEYOND seg_length still finds solid (the rail + detent dome).
-    split = CanDispenserConfig(can_dia=66.0, can_length=115.0,
-                               total_length_mm=406.4, side_pattern="solid")
+    # The split case DOES carry the joint: the front segment unions a male tab
+    # on its +X face, so a slice just BEYOND seg_length still finds solid.
+    split = CanDispenserConfig(**SODA, total_length_mm=L16,
+                               side_pattern="solid")
     ssegs = _segments(split)
     assert len(ssegs) == 2
     assert ssegs[0].male_pos is True
-    _m2, p2 = _export_seg(gridfinity, tmp_path, split, ssegs[0], "split_front")
-    sinsp = _inspector(p2[0], normalize=False)
-    rail = sinsp.slice_at(ssegs[0].length + conn.depth / 2.0, "x")
-    assert rail is not None
-    assert rail.solid_area > 0.0
+    _m2, sinsp = _local(gridfinity, tmp_path, split, ssegs[0], "split_front")
+    tab = sinsp.slice_at(ssegs[0].length + conn.depth / 2.0, "x")
+    assert tab is not None
+    assert tab.solid_area > 0.0
 
 
-# --- (c) slope reflected in the floor geometry ------------------------------
+# --- slope reflected in the floor geometry ----------------------------------
 
 def test_slope_floor_front_lower_than_back(gridfinity, tmp_path):
-    # A single-piece shelf: no dovetail rail, so the X extent is exactly the
-    # segment length (cleaner for the Y-slice span check below).
-    cfg = CanDispenserConfig(can_dia=66.0, can_length=115.0,
-                             total_length_mm=200.0, side_pattern="solid",
-                             stack=False)
+    cfg = CanDispenserConfig(**SODA, total_length_mm=200.0,
+                             side_pattern="solid", stack=False)
     seg = _segments(cfg)[0]
     assert seg.male_pos is False
-    _m, p = _export_seg(gridfinity, tmp_path, cfg, seg, "slope")
-    insp = _inspector(p[0], normalize=False)
+    _m, insp = _local(gridfinity, tmp_path, cfg, seg, "slope")
     length = seg.length
-    # X-slices near the front vs near the back. The side walls are full height
-    # everywhere, so the TELL is the lane-channel hole: its floor (the sloped
-    # floor top) rises front->back while its ceiling (top rail) is fixed, so the
-    # channel hole is TALLER at the front and SHORTER at the back.
+    # The channel ceiling (top rail) is fixed and the floor rises, so the lane
+    # hole is TALLER at the front than at the back by the ramp gain.
     front = insp.slice_at(length * 0.1, "x")
     back = insp.slice_at(length * 0.9, "x")
     assert front is not None and back is not None
     front_hole_h = _xslice_hole_z(front)
     back_hole_h = _xslice_hole_z(back)
-    assert front_hole_h > back_hole_h
-    # The floor rose by ~ (0.9-0.1)*seg_length*tan(slope) between the slices.
     expected = 0.8 * length * math.tan(math.radians(cfg.slope_deg))
     assert (front_hole_h - back_hole_h) == pytest.approx(expected, abs=1.5)
 
-    # A Y-slice through the lane centerline confirms the solid floor spans the
-    # full lane along X with no cutout (no interior hole in the floor band); its
-    # X extent spans the segment.
+    # A Y-slice through the lane centerline: the solid floor spans the full
+    # lane along X with no cutout; its X extent spans the segment.
     ymid = insp.slice_at(0.0, "y")
     assert ymid is not None
     assert ymid.hole_count == 0
@@ -200,92 +363,50 @@ def test_slope_floor_front_lower_than_back(gridfinity, tmp_path):
     assert x_ext == pytest.approx(length, abs=1.0)
 
 
-# --- (h) continuous ramp across a 2-segment seam ----------------------------
-
-def test_continuous_ramp_across_seam(gridfinity, tmp_path):
-    cfg = CanDispenserConfig(can_dia=66.0, can_length=115.0,
-                             total_length_mm=406.4, side_pattern="solid",
-                             stack=False)
-    segs = _segments(cfg)
-    assert len(segs) == 2
-    rise = cfg.slope_rise_x
-
-    def floor_top_at(seg, frac):
-        _m, p = _export_seg(gridfinity, tmp_path, cfg, seg,
-                            f"ramp_{seg.index}_{int(frac * 100)}")
-        insp = _inspector(p[0], normalize=False)
-        prof = insp.slice_at(seg.length * frac, "x")
-        # floor-top elevation = channel-hole bottom = outer_height - top_rail
-        # - hole_height, measured from z=0 in the local frame.
-        hole_h = _xslice_hole_z(prof)
-        return cfg.outer_height - cfg.top_rail - hole_h
-
-    # Front segment's floor-back elevation (absolute) vs back segment's
-    # floor-front elevation (absolute): each segment is assembled at its own
-    # floor_base_z, so the two meet with NO sawtooth at the seam.
-    front_back_local = floor_top_at(segs[0], 0.98)
-    back_front_local = floor_top_at(segs[1], 0.02)
-    front_back_abs = segs[0].floor_base_z + front_back_local
-    back_front_abs = segs[1].floor_base_z + back_front_local
-    # segs[1].floor_base_z == rise; segs[0].floor_base_z == 0; the local floor
-    # profile is identical per segment, so the absolute elevations coincide.
-    assert segs[0].floor_base_z == pytest.approx(0.0, abs=1e-6)
-    assert segs[1].floor_base_z == pytest.approx(rise, abs=1e-6)
-    assert back_front_abs == pytest.approx(front_back_abs, abs=2.0)
-
-
-# --- (d) front lip present at the derived height ----------------------------
+# --- front lip present at the derived height --------------------------------
 
 def test_front_lip_present(gridfinity, tmp_path):
-    cfg = CanDispenserConfig(can_dia=66.0, can_length=115.0, count=4,
-                             side_pattern="solid", stack=False)
+    cfg = CanDispenserConfig(**SODA, count=4, side_pattern="solid",
+                             stack=False)
     front = _segments(cfg)[0]
     assert front.is_front
-    _m, p = _export_seg(gridfinity, tmp_path, cfg, front, "lip")
-    insp = _inspector(p[0], normalize=False)
-    # The side walls are full height everywhere, so the lip shows up as a
-    # RAISED floor at the very front: a slice inside the lip footprint
-    # (x < front_lip_base_x) has a SHORTER lane-channel hole than a slice just
-    # past the lip, by ~ front_lip_z. The lip spans the lane (hole Y width ~
-    # lane_width), leaving the grab opening above it.
+    _m, insp = _local(gridfinity, tmp_path, cfg, front, "lip")
+    # The lip is a RAISED floor at the very front: the lane-channel hole inside
+    # the lip footprint is shorter than just past it by ~ front_lip_z, and it
+    # spans the full lane width (the grab opening above it).
     inside = insp.slice_at(cfg.front_lip_base_x / 2.0, "x")
     past = insp.slice_at(cfg.front_lip_base_x + 1.0, "x")
     assert inside is not None and past is not None
     assert inside.hole_count == 1 and past.hole_count == 1
     hole_z_inside = _xslice_hole_z(inside)
     hole_z_past = _xslice_hole_z(past)
-    # The lip raised the floor, shrinking the channel by ~ front_lip_z.
     assert (hole_z_past - hole_z_inside) == pytest.approx(cfg.front_lip_z,
                                                           abs=2.0)
-    # The lip (and the open grab space above it) spans the full lane width.
     assert inside.hole_extents[0][1] == pytest.approx(cfg.lane_width, abs=1.0)
 
 
-# --- (e) back stop present near the back ------------------------------------
+# --- back stop present near the back ----------------------------------------
 
 def test_back_stop_full_height_wall(gridfinity, tmp_path):
-    cfg = CanDispenserConfig(can_dia=66.0, can_length=115.0, count=4,
-                             side_pattern="solid", stack=False)
+    cfg = CanDispenserConfig(**SODA, count=4, side_pattern="solid",
+                             stack=False)
     back = _segments(cfg)[-1]
     assert back.is_back
-    _m, p = _export_seg(gridfinity, tmp_path, cfg, back, "stop")
-    insp = _inspector(p[0], normalize=False)
-    # A slice inside the back wall (x within the last wall thickness) is a
-    # full-height solid end wall: NO lane-channel hole (the wall closes the
-    # lane) and the section's Z extent ~ outer_height (+ the floor underfill).
-    x = back.length - cfg.wall / 2.0
-    sl = insp.slice_at(x, "x")
+    _m, insp = _local(gridfinity, tmp_path, cfg, back, "stop")
+    # A slice inside the back wall is a full-height solid end wall: NO lane
+    # hole, and the section's Z extent is the shared shelf_height.
+    sl = insp.slice_at(back.length - cfg.wall / 2.0, "x")
     assert sl is not None
     assert sl.hole_count == 0
     z_ext, _y = _xslice_zy(sl)
-    assert z_ext == pytest.approx(cfg.outer_height + UNDERFILL, abs=1.0)
+    assert z_ext == pytest.approx(cfg.shelf_height, abs=0.5)
 
 
-# --- (f) side-pattern cutouts: patterned < solid, solid has no voids --------
+# --- side-pattern cutouts: patterned < solid, solid has no voids ------------
 
 @pytest.mark.parametrize("pattern", ["hex", "slots"])
 def test_side_pattern_removes_material(gridfinity, tmp_path, pattern):
-    base_kw = dict(can_dia=66.0, can_length=115.0, count=4)
+    base_kw = dict(**SODA, count=4)
     cfg_solid = CanDispenserConfig(side_pattern="solid", **base_kw)
     cfg_pat = CanDispenserConfig(side_pattern=pattern, **base_kw)
     seg_solid = _segments(cfg_solid)[0]
@@ -295,22 +416,14 @@ def test_side_pattern_removes_material(gridfinity, tmp_path, pattern):
                           f"solid_{pattern}")
     m_pat, pp = _export_seg(gridfinity, tmp_path, cfg_pat, seg_pat, pattern)
 
-    # The patterned cut must still leave one valid, watertight solid.
     assert m_pat.val().isValid()
     assert _inspector(pp[0]).is_watertight
+    assert _inspector(pp[0]).volume < _inspector(ps[0]).volume
 
-    vol_solid = _inspector(ps[0]).volume
-    vol_pat = _inspector(pp[0]).volume
-    # The patterned build removes material from the side walls -> strictly less
-    # volume than the otherwise-identical solid build.
-    assert vol_pat < vol_solid
-
-    # A Y-slice just inside one side wall of the SOLID build shows no interior
-    # voids in that wall; the patterned build's matching section does.
+    # A Y-slice through one side wall: solid build has no voids; patterned
+    # build's matching section does.
     insp_solid = _inspector(ps[0], normalize=False)
     insp_pat = _inspector(pp[0], normalize=False)
-    # The side wall runs at y ~ +/-(outer_width/2 - wall/2); slice just inside
-    # the +Y wall face.
     y_wall = cfg_solid.outer_width / 2.0 - cfg_solid.wall / 2.0
     solid_wall = insp_solid.slice_at(y_wall, "y")
     pat_wall = insp_pat.slice_at(y_wall, "y")
@@ -319,53 +432,59 @@ def test_side_pattern_removes_material(gridfinity, tmp_path, pattern):
     assert pat_wall.hole_count >= 1
 
 
-# --- (g) joint mates: male smaller than female; adjacent union watertight ---
+# --- joint: drop-in dovetail in the floor slab, mates without interference --
 
-def test_joint_male_smaller_than_female_and_union_valid(gridfinity, tmp_path):
+def test_joint_tab_fits_socket_in_floor_slab(gridfinity, tmp_path):
     import bingrid.geometry as geo
 
-    cfg = CanDispenserConfig(can_dia=66.0, can_length=115.0,
-                             total_length_mm=406.4)
+    cfg = CanDispenserConfig(**SODA, total_length_mm=L16)
     conn = cfg.joint.connector
-    seam_z = (cfg.bottom_z + cfg.outer_height - cfg.top_rail
-              - cfg.lane_bore / 2.0)
-    # The male rail is undersized vs the female socket by the slide-fit
-    # clearance (dovetail_profile shrinks only the male). Compare the raw rail
-    # prisms at a common seam face so only that shrink differs: the male rail's
-    # seam-span (Y) is strictly narrower than the female socket's by ~ the
-    # clearance, so the rail slides into the socket.
-    male = geo.SegmentJointFeature._rail_prism(conn, True, 0.0, seam_z)
-    female = geo.SegmentJointFeature._rail_prism(conn, False, 0.0, seam_z)
+    # Raw prisms at a common face: the male tab is narrower than the female
+    # socket by the slide-fit clearance per side; both flare away from the
+    # face (female body on +X of its face, male tab on +X of its face).
+    male = geo.SegmentJointFeature._rail_prism(conn, True, 0.0, 0.0, 10.0)
+    female = geo.SegmentJointFeature._rail_prism(conn, False, 0.0, 0.0, 10.0)
     mb = male.val().BoundingBox()
     fb = female.val().BoundingBox()
     assert mb.ylen < fb.ylen
-    assert (fb.ylen - mb.ylen) == pytest.approx(cfg.clearance, abs=0.2)
+    assert (fb.ylen - mb.ylen) == pytest.approx(2 * conn.clearance, abs=0.05)
+    assert fb.xmin == pytest.approx(0.0, abs=1e-6)
+    assert fb.xmax == pytest.approx(conn.depth, abs=1e-6)
 
-    # Two adjacent X-segments union into one valid, watertight solid at the
-    # seam: translate the back segment by (+seg_length, 0, floor_base_z) so its
-    # front face meets the front segment's back face.
     segs = _segments(cfg)
     builder = gridfinity.CanDispenser(cfg)
     front = builder.build_segment(segs[0])
     back = builder.build_segment(segs[1])
-    combined = front.union(
-        back.translate((cfg.seg_length, 0.0, segs[1].floor_base_z))
-    )
+    back_t = back.translate((cfg.seg_length, 0.0, 0.0))
+    # Assembled on a flat shelf (both on z=0) the tab sits inside the socket
+    # with no interference (only coincident faces at the seam / tab tip).
+    overlap = front.intersect(back_t)
+    vol = sum(s.Volume() for s in overlap.solids().vals())
+    assert vol < 1.0
+    combined = front.union(back_t)
     assert combined.val().isValid()
+    cp = gridfinity.ModelExporter(tmp_path).export(combined, cfg, name="joined")
+    joined = _inspector(cp[0], normalize=False)
+    assert joined.is_watertight
+    assert _bodies(joined) == 1
+
+    # The tab lives in the solid floor slab: its top stays at least one wall
+    # below the measured rolling surface at the seam (out of the cans' path).
     exporter = gridfinity.ModelExporter(tmp_path)
-    cp = exporter.export(combined, cfg, name="joined")
-    assert _inspector(cp[0]).is_watertight
+    fi = _inspector(exporter.export(front, cfg, name="jf")[0], normalize=False)
+    seam_floor = _lane_void(fi, segs[0].length - 1.0)[0]
+    tab_sl = fi.slice_at(segs[0].length + conn.depth / 2.0, "x")
+    assert tab_sl is not None
+    tab_z, _ = _xslice_zy(tab_sl)
+    assert tab_z <= seam_floor - cfg.wall + 0.2
 
 
 def test_clip_mode_separate_solid_and_flat_seams(gridfinity, tmp_path):
-    cfg = CanDispenserConfig(can_dia=66.0, can_length=115.0,
-                             total_length_mm=406.4, stack=False,
+    cfg = CanDispenserConfig(**SODA, total_length_mm=L16, stack=False,
                              joint=CanJointConfig(style="clip"))
     builder = gridfinity.CanDispenser(cfg)
     segs = _segments(cfg)
     assert len(segs) == 2
-    # Clip mode: the integrated joint self-skips, so the front segment's +X
-    # seam face is flat -- no male rail past x=seg_length.
     exporter = gridfinity.ModelExporter(tmp_path)
     front = builder.build_segment(segs[0])
     p = exporter.export(front, cfg, name="clip_front")
@@ -373,16 +492,14 @@ def test_clip_mode_separate_solid_and_flat_seams(gridfinity, tmp_path):
     insp = _inspector(p[0], normalize=False)
     conn = cfg.joint.connector
     beyond = insp.slice_at(segs[0].length + conn.depth / 2.0, "x")
-    # No solid beyond the shell back face (flat seam, no rail).
     assert beyond is None or beyond.solid_area == pytest.approx(0.0, abs=1e-6)
-    # The standalone bridge clip is its own valid, watertight solid.
     clip = builder.build_clip()
     assert clip.val().isValid()
     cp = exporter.export(clip, cfg, name="clip_strap")
     assert _inspector(cp[0]).is_watertight
 
 
-# --- (i) CLI split counts (inch parsing end-to-end) -------------------------
+# --- CLI split counts (inch parsing end-to-end) -----------------------------
 
 def test_cli_16in_writes_two_segments(gridfinity, app_mod, tmp_path):
     rc = app_mod.main(["can", "--type", "soda", "--total-length", "16in",
@@ -402,60 +519,43 @@ def test_cli_22in_writes_three_segments(gridfinity, app_mod, tmp_path):
     assert not list(tmp_path.glob("*_seg4of*.stl"))
 
 
-# --- (j) stack + gridfinity base flags --------------------------------------
+# --- stack + gridfinity base flags ------------------------------------------
 
 def test_no_stack_omits_lip_footprint_unchanged(gridfinity, tmp_path):
-    exporter = gridfinity.ModelExporter(tmp_path)
-    base_kw = dict(can_dia=66.0, can_length=115.0, count=4, side_pattern="solid")
-
+    base_kw = dict(**SODA, count=4, side_pattern="solid")
     cfg_stack = CanDispenserConfig(stack=True, **base_kw)
-    first_stack = _segments(cfg_stack)[0]
-    m_stack = _build_seg(gridfinity, cfg_stack, first_stack)
-    p_stack = exporter.export(m_stack, cfg_stack, name="stack_first")
-
     cfg_ns = CanDispenserConfig(stack=False, **base_kw)
-    first_ns = _segments(cfg_ns)[0]
-    m_ns = _build_seg(gridfinity, cfg_ns, first_ns)
-    p_ns = exporter.export(m_ns, cfg_ns, name="nostack_first")
-
-    insp_stack = _inspector(p_stack[0], normalize=False)
-    insp_ns = _inspector(p_ns[0], normalize=False)
-    # X/Y footprint (plan extents) is unchanged by the stack lip; only the top
-    # Z registration lip differs, so the stacked build is at least as tall.
+    _m1, insp_stack = _local(gridfinity, tmp_path, cfg_stack,
+                             _segments(cfg_stack)[0], "stack_first")
+    _m2, insp_ns = _local(gridfinity, tmp_path, cfg_ns,
+                          _segments(cfg_ns)[0], "nostack_first")
     assert insp_ns.extents[0] == pytest.approx(insp_stack.extents[0], abs=0.5)
     assert insp_ns.extents[1] == pytest.approx(insp_stack.extents[1], abs=0.5)
-    assert insp_stack.extents[2] >= insp_ns.extents[2] - 0.5
+    assert insp_stack.extents[2] > insp_ns.extents[2] + 0.5
 
 
 def test_gridfinity_base_adds_foot_below_zero(gridfinity, tmp_path):
-    from bingrid.meshtools.inspector import MeshInspector
-
-    exporter = gridfinity.ModelExporter(tmp_path)
-    base_kw = dict(can_dia=66.0, can_length=115.0, count=4, side_pattern="solid")
-
-    # Default: plain sloped floor -- no Gridfinity foot/pad. The bottom bound
-    # sits at the sloped-floor underfill datum (~ -1 mm), NOT further below.
+    base_kw = dict(**SODA, count=4, side_pattern="solid")
+    # Default: flat underside on z=0, no foot.
     cfg_def = CanDispenserConfig(**base_kw)
-    first_def = _segments(cfg_def)[0]
-    m_def = _build_seg(gridfinity, cfg_def, first_def)
-    p_def = exporter.export(m_def, cfg_def, name="plain_first")
-    bottom_def = MeshInspector.load(p_def[0], normalize=False).bounds[0][2]
-    assert bottom_def == pytest.approx(-UNDERFILL, abs=0.5)
+    _m, insp_def = _local(gridfinity, tmp_path, cfg_def,
+                          _segments(cfg_def)[0], "plain_first")
+    assert insp_def.bounds[0][2] == pytest.approx(0.0, abs=1e-3)
 
-    # --gridfinity-base unions a flat pad + mirrored Gridfinity foot BELOW the
-    # plain floor datum, so the bottom bound goes strictly further negative
-    # while the solid stays valid.
+    # --gridfinity-base unions a mirrored Gridfinity foot BELOW z=0 on the
+    # front segment; the shell (floor, joint tab) keeps its z=0 datum.
     cfg_gf = CanDispenserConfig(gridfinity_base=True, **base_kw)
     first_gf = _segments(cfg_gf)[0]
     assert first_gf.is_front
-    m_gf = _build_seg(gridfinity, cfg_gf, first_gf)
+    m_gf, insp_gf = _local(gridfinity, tmp_path, cfg_gf, first_gf, "gf_first")
     assert m_gf.val().isValid()
-    p_gf = exporter.export(m_gf, cfg_gf, name="gf_first")
-    insp_gf = MeshInspector.load(p_gf[0], normalize=False)
-    assert insp_gf.bounds[0][2] < bottom_def - 1e-3
+    assert insp_gf.bounds[0][2] < -1.0
+    assert _lane_void(insp_gf, first_gf.length / 2.0)[0] == pytest.approx(
+        _lane_void(insp_def, first_gf.length / 2.0)[0], abs=0.2
+    )
 
 
-# --- (k) preset + custom both build valid segments with expected bbox -------
+# --- preset + custom both build valid segments with expected bbox -----------
 
 def test_preset_and_custom_build_valid_with_expected_bbox(gridfinity, tmp_path):
     preset = PRESETS["soda"]
@@ -473,4 +573,4 @@ def test_preset_and_custom_build_valid_with_expected_bbox(gridfinity, tmp_path):
         ex, ey, ez = insp.extents
         assert ex == pytest.approx(_expected_x_extent(cfg, seg), abs=1.0)
         assert ey == pytest.approx(cfg.outer_width, abs=1.0)
-        assert ez == pytest.approx(cfg.outer_height + UNDERFILL, abs=1.0)
+        assert ez == pytest.approx(cfg.shelf_height, abs=0.5)

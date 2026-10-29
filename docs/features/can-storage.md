@@ -1,8 +1,8 @@
 # Can-storage dispenser — design
 
-**Status:** ✅ shipped (sloped-shoebox rework: X-frame config + geometry,
-`--slope-deg` / `--side-pattern` CLI, dovetail only when split; fast + integration
-suites green).
+**Status:** 🧭 designed (sloped-shoebox rework implemented and in convergence
+review: X-frame config + geometry, `--slope-deg` / `--side-pattern` CLI,
+flat-top equal-height segments, floor-slab drop-in dovetail only when split).
 
 ## Idea
 
@@ -102,7 +102,8 @@ bounds against:
 |---|---|---|---|
 | `seg_length` | per-segment length along X | `plate.usable_x` (long / roll) | — (segmentation keeps it ≤ by construction) |
 | `outer_width` | `lane_width + 2·wall` (Y) | `plate.usable_y` (lane width) | `outer_width > plate.usable_y + 1e-9` |
-| `outer_height` | `wall + lane_bore + top_rail + slope_rise_x` (Z) | `plate.usable_min` (conservative) | `outer_height > plate.usable_min + 1e-9` |
+| `outer_height` | `wall + lane_bore + top_rail + slope_rise_x` (Z, one segment's own envelope) | — | — (folded into `shelf_height`) |
+| `shelf_height` | `outer_height + (segment_count − 1)·slope_rise_x` (Z, **built height of every segment**) | `plate.usable_min` (conservative) | `shelf_height > plate.usable_min + 1e-9` |
 
 `seg_length` is the only dimension that can exceed a plate (segmentation
 controls it; see the segmentation math). `outer_width` and `outer_height` are
@@ -127,7 +128,7 @@ whole-shelf slope rise** — still comfortably under the bed for soda-class cans
 - **Single-lane horizontal shoe-box** gravity dispenser: one lane, cans lying on
   their sides rolling front-to-back, **load and dispense from the front**. No
   multi-lane, no top loader in v1.
-- **Sloped solid floor** (`--slope-deg`, default `5.0°`), **front lip**, **back
+- **Sloped solid floor** (`--slope-deg`, default `2.0°`), **front lip**, **back
   stop**, **open patterned side walls** (`--side-pattern hex|slots|solid`,
   default `hex`), and a **stackable top** (`--stack`/`--no-stack`).
 - **Parametric from can diameter + length**, via raw `--can-dia` /
@@ -163,7 +164,7 @@ A **solid, watertight** bottom that tilts down toward the **front** so cans roll
 forward. It carries **no pattern** — it is the rolling surface, so it must be
 smooth and continuous.
 
-- Slope angle `--slope-deg`, **default `5.0°`**, exposed and tunable. The floor
+- Slope angle `--slope-deg`, **default `2.0°`**, exposed and tunable. The floor
   top surface rises from the front to the back at this angle: over one segment
   of length `seg_length`, the back is higher than the front by
   `slope_rise_x = seg_length · tan(radians(slope_deg))`.
@@ -176,12 +177,14 @@ smooth and continuous.
   floor top, and the per-segment slope rise `slope_rise_x` is added on top so the
   channel stays `lane_bore` tall everywhere from the front edge to the back edge.
   (Measuring perpendicular to the ramp would differ from the vertical bore by
-  `cos(slope_deg)` ≈ 0.996 at 5° — below tessellation tolerance — so the vertical
+  `cos(slope_deg)` ≈ 0.9994 at 2° (≈ 0.996 at 5°) — below tessellation tolerance — so the vertical
   convention is both simpler and effectively exact at the shallow design slopes.)
 - A gentle slope (a few degrees) is enough to overcome rolling friction without
-  the cans slamming the lip; `5.0°` is the default, bounded to a sane range
-  (`0 < slope_deg < 30`, see validation) so the floor can never be flat, invert,
-  or go vertical.
+  the cans slamming the lip. **`2.0°` is the low-profile default** (it keeps
+  the shelf short: soda 16in ≈ 87 mm tall vs ≈ 108 mm at 5°); if cans stall on
+  your print (rough first layers, light/dented cans), raise `--slope-deg`
+  (e.g. `3`). Bounded to a sane range (`0 < slope_deg < 30`, see validation) so
+  the floor can never be flat, invert, or go vertical.
 
 ### Continuous ramp across segments (Finding 2 — locked model)
 
@@ -209,12 +212,33 @@ and so on; assembled, they form one unbroken ramp with no sawtooth. The name
 `length` is disambiguated everywhere: the **local rise** uses `seg_length`, the
 **base offset** uses `index · seg_length`.
 
-The segment outer box still has height `outer_height` measured from each
-segment's own `floor_base_z` datum, so every segment's shell is the same height
-(`outer_height`) even though its floor sits higher up the shelf — the stack
-interface and side-wall frames line up across segments. The summary and README
-call the segments **"identical footprint, slope-offset floor"**, never
-"interchangeable."
+**Flat-top, equal-height segments (convergence-review decision).** Every
+segment stands on the flat bed (`z = 0`) and the ramp lives in the **floor
+slab**, which thickens up the shelf: segment *k*'s floor top runs
+`wall + floor_base_z → wall + floor_base_z + slope_rise_x`. Every segment of a
+shelf is built to **one shared height**
+
+```
+shelf_height = outer_height + (segment_count − 1) · slope_rise_x
+```
+
+so the **top is flat across the whole shelf** and the stack lip / bottom recess
+sit at the same Z on every segment. Any two shelves with the same `seg_length` /
+segment count stack and register segment-for-segment. The back segment has
+exactly `lane_bore` of clearance at its back; segments further forward have
+extra headroom over the cans (harmless — cans load from the front). The
+alternative (each segment `floor_base_z` taller with its own top) was rejected
+because the stepped tops would leave a second split shelf misaligned by one
+`slope_rise_x` (~7.1 mm for 16in soda at the 2° default, ~17.8 mm at 5°) at
+every seam. A single piece has `shelf_height == outer_height`. Equivalently
+`shelf_height = wall + lane_bore + top_rail + total_length · tan(slope_deg)`.
+Worked at the 2° default (soda; the built part adds the 2 mm stack lip):
+200 mm single `shelf_height ≈ 77.8 mm` (part ≈ 79.8 mm), 16in `≈ 85.0 mm` on
+both segments (part ≈ 87.0 mm), 22in `≈ 90.3 mm` on all three (part ≈ 92.3 mm)
+— well within the P1S Z. (At an explicit `--slope-deg 5`: 16in ≈ 106.4 mm,
+22in ≈ 119.7 mm.) The
+summary and README call the segments **"identical footprint, slope-offset
+floor"**, never "interchangeable."
 
 ### Front lip / stop
 
@@ -245,7 +269,7 @@ remove** the front can (retain, don't trap).
 ### Back stop
 
 A solid wall at the **high (back) end** so cans don't roll out the back while
-you load from the front. It rises the full `outer_height` (a complete end wall),
+you load from the front. It rises the full `shelf_height` (a complete end wall),
 spanning the lane width, closing the back of the box. Only the back-most segment
 of a split shelf carries the full back stop; interior seams are open so the lane
 is continuous across the joint.
@@ -286,9 +310,9 @@ the optional Gridfinity base). The top rail that the lip sits on is the
 - Controlled by `--stack` / `--no-stack` reusing the shipped `BoolStyle` pattern
   (`NEGATIVE_OFF`, on by default — see the OPTIONS table). `--no-stack` leaves a
   flat top and bottom.
-- Keyed off the pinned `bottom_z = 0.0` datum and the top face at
-  `outer_height`, so the stack interface is identical whether or not the
-  Gridfinity base is on.
+- Keyed off the pinned `bottom_z = 0.0` datum and the shared flat top face at
+  `shelf_height` — the **same Z on every segment** — so the stack interface is
+  identical across a split shelf and whether or not the Gridfinity base is on.
 
 ## Capacity + segmentation math (the single source of truth)
 
@@ -332,14 +356,15 @@ and back: `N` cans lying single file occupy `N · pitch_x` of usable roll run.
 `lane_width` sets the one-can-wide lane across Y. These two formulas are the
 reworked capacity math and each gets a dedicated unit test.
 
-**Finding 1 worked check (single-segment soda, 5°):** the 200 mm single-piece
-soda shelf has `seg_length = 200`, so `slope_rise_x = 200·tan(5°) ≈ 17.49 mm`;
-`outer_height = wall + lane_bore + top_rail + slope_rise_x = 2.0 + 66.8 + 2.0 +
-17.49 ≈ 88.3 mm`, well under `usable_min = 236`. For the 16in front segment
-(`seg_length = 203.2`): `slope_rise_x ≈ 17.77 mm`, `outer_height ≈ 88.6 mm` —
-still "fits easily." The integration `extents` assertion (below) checks the Z
-extent against this slope-inclusive `outer_height`, **not** against
-`wall + lane_bore + top_rail` alone.
+**Finding 1 worked check (single-segment soda, 2° default):** the 200 mm
+single-piece soda shelf has `seg_length = 200`, so `slope_rise_x = 200·tan(2°) ≈
+6.98 mm`; `outer_height = wall + lane_bore + top_rail + slope_rise_x = 2.0 + 66.8
++ 2.0 + 6.98 ≈ 77.8 mm`, well under `usable_min = 236`. For the 16in front
+segment (`seg_length = 203.2`): `slope_rise_x ≈ 7.10 mm`, `outer_height ≈
+77.9 mm`, and the shared `shelf_height ≈ 85.0 mm` — still "fits easily" (at 5°
+the same figures are 17.77 / 88.6 / 106.4 mm). The integration `extents`
+assertion (below) checks the Z extent against the slope-inclusive
+`shelf_height`, **not** against `wall + lane_bore + top_rail` alone.
 
 ### Reserve model — every term defined
 
@@ -421,7 +446,7 @@ clamp(19.8, 6.0, 33.0) = 19.8`.
 - `--total-length 16in` → `406.4 mm` → `usable_seg_len = usable_x = 236`,
   `segment_count = ceil(406.4/236) = 2`, `seg_length = 203.2 mm` each (≤ 236 ✓).
   `capacity = floor((406.4 − 4.0)/66.4) = floor(402.4/66.4) = floor(6.06…) = 6`;
-  nominal split `~3` per segment. `outer_height ≈ 88.6 mm` (≤ 236 ✓).
+  nominal split `~3` per segment. `shelf_height ≈ 85.0 mm` at 2° (≤ 236 ✓).
 - `--total-length 22in` → `558.8 mm` → `segment_count = ceil(558.8/236) = 3`,
   `seg_length == pytest.approx(186.266…) mm` each (≤ 236 ✓);
   `capacity = floor((558.8 − 4.0)/66.4) = floor(554.8/66.4) = floor(8.35…) = 8`.
@@ -493,8 +518,9 @@ does not re-check it.
 The segment-to-segment joint reuses the **existing `ConnectorConfig` dovetail
 vocabulary** (`width`/`depth`/`flare`/`clearance`, with the derived
 `inner_width`) rather than inventing a new one. It adds a dedicated molded
-**end-cap boss** thickness `cap` (independent of the thin lane wall — the
-dovetail is cut into the *boss*, never the lane wall) and a snap detent:
+**end-cap boss** thickness `cap` (the roll-axis joint reserve) and a snap
+detent. In the built geometry the joint lives in the **solid floor slab** at
+each seam (see `SegmentJointFeature`), never the thin lane or side wall:
 
 - `style`: `"dovetail"` (integrated) or `"clip"` (fallback).
 - `connector`: `ConnectorConfig(enabled=True, width=14.0, depth=5.0, flare=2.0,
@@ -529,12 +555,16 @@ other text or non-positive value raises `ValueError`
 
 ## Pinned Z datum + Gridfinity base reconciled with the sloped floor
 
-**One pinned datum.** The dispenser is modelled with its **lowest solid point on
-`z = 0`** — specifically the **front (low) edge of the sloped floor's underside
-sits on `z = 0`**, and the floor rises toward the back. `bottom_z = 0.0` is a
-derived property (not a bare literal) so every bottom-attached feature reads one
-source of truth. The sloped floor's underside is therefore **not flat on the
-bed** — it tilts up toward the back.
+**One pinned datum.** Every segment's **flat underside sits on `z = 0`**; the
+slope lives entirely in the floor slab's top surface, which rises toward the
+back (the slab thickens up the shelf). `bottom_z = 0.0` is a derived property
+(not a bare literal) so every bottom-attached feature reads one source of truth.
+
+> **As built (supersedes the pad text below):** because the underside is flat,
+> `GridfinityBaseFeature` needs **no wedge pad** — it buries the mirrored foot
+> `base_overlap` into the flat bottom directly (steps 2–4 below, step 1
+> dropped). The pad description that follows is the original design rationale
+> for a sloped underside and is kept for history.
 
 **`--gridfinity-base` reconciled with the slope (specified exactly, matching the
 shipped bridge mechanism).** The Gridfinity foot needs a **flat datum** to mate a
@@ -624,7 +654,7 @@ continuous-ramp floor offset from Finding 2). This renames the shipped
 Feature classes and responsibilities (all in use-orientation):
 
 1. **`LaneShellFeature`** — the outer box
-   (`seg_length × outer_width × outer_height`) with the rolling channel
+   (`seg_length × outer_width × shelf_height`) with the rolling channel
    (`lane_bore`) running along X, open on the seam faces so cans pass between
    segments. **First feature** (seeds the solid from an empty workplane, like
    `BinBodyFeature`). Rounds the four outer X-running corners for printability.
@@ -644,28 +674,42 @@ Feature classes and responsibilities (all in use-orientation):
 5. **`SidePatternFeature`** — cuts the `hex` / `slots` pattern into the two long
    side walls, keeping the `PATTERN_WALL` border frame and the corner/rail solids
    intact. **Self-skips entirely when `side_pattern == "solid"`** (no cut).
-6. **`SegmentJointFeature`** — the integrated dovetail-slide + snap-detent joint
-   on the X seam faces: unions a male rail on `male_pos` (the `+X`/back face) and
-   cuts a female socket on `female_neg` (the `−X`/front face). Reuses the shared
-   `dovetail_profile(connector, male)` helper (already extracted in the shipped
-   module) and the `ConnectorConfig` vocabulary, mapping `(u, v)` onto the X-face
-   and extruding along X — the helper already applies the sign/shrink, so the
-   placement only maps `(u, v)` onto the X-face (do not re-apply sign/shrink).
-   The male rail is undersized by `connector.clearance` for a slide fit (from the
-   helper); snap detent is a hemispherical bump / dimple. **Self-skips when
+6. **`SegmentJointFeature`** — the integrated **drop-in dovetail + snap-detent**
+   joint, built **inside the solid floor slab** at each X seam (below the rolling
+   surface, out of the cans' path). At seam *k* the slab is
+   `wall + (k + 1) · slope_rise_x` thick on both mating faces (≥ 19.8 mm for
+   16in soda). On `male_pos` (the `+X`/back face) it unions a vertical dovetail
+   **tab** projecting `connector.depth` past `x = seg_length`, standing on
+   `bottom_z` and `tab_height = seam_floor − wall − clearance` tall, with a
+   detent bump on its tip. On `female_neg` (the `−X`/front face) it cuts the
+   matching **socket** into the slab at `x ∈ [0, depth]`, open through the
+   bottom face and stopping `wall` under the floor top, with a detent dimple at
+   its inner end. Assembly: lower the back segment straight down onto the front
+   segment's tab — the flare locks the seam along X and the detent clicks home.
+   Reuses the shared `dovetail_profile(connector, male)` helper and the
+   `ConnectorConfig` vocabulary, mapping `(u, v)` onto `(Y, X)` with `v` pointing
+   away from each mating face into its own part — the helper already applies the
+   sign/shrink (do not re-apply it). The male tab is undersized by
+   `connector.clearance` per side for a slide fit; the detent is skipped if the
+   tab is shorter than `detent_dia`. Every segment exports as **one** connected
+   solid (no floating rail). **Self-skips when
    `lock_style == "clip"`**, and on a **single segment** both `male_pos` and
    `female_neg` are false so it self-skips — the single piece has **no dovetail
    at all** (the key fix).
 7. **`StackInterfaceFeature`** — the stackable top: a registration lip around the
-   top perimeter and a matching recess around the bottom perimeter, keyed off
-   `bottom_z`. **Self-skips when `stack` is off.**
-8. **`GridfinityBaseFeature`** — optional; on `is_front`/first segment only. When
-   `gridfinity_base` is on, builds the **flat pad** (filling the slope wedge to a
-   flat `z = 0` bottom) then runs `BinFootFeature().apply(cq.Workplane("XY"),
-   config.base_bin)`, **mirrors the foot about XY (`z → −z`)** and translates it
-   by `(0, 0, bottom_z + base_bin.base_overlap)` into `z < 0` under the pad (the
-   shipped mechanism — see the datum section). **Self-skips when off** (the
-   default), leaving the plain sloped floor.
+   top perimeter (at `bottom_z + shelf_height`, the same Z on every segment)
+   and a matching recess around the bottom perimeter, keyed off `bottom_z`.
+   **Self-skips when `stack` is off.**
+8. **`GridfinityBaseFeature`** — optional; on `is_front`/first segment only. The
+   segment underside is already flat on `z = 0` (the ramp lives in the floor
+   slab), so **no wedge pad is needed**: it runs
+   `BinFootFeature().apply(cq.Workplane("XY"), config.base_bin)`, **mirrors the
+   foot about XY (`z → −z`)** and translates it by
+   `(seg_length / 2, 0, bottom_z + base_bin.base_overlap)` so it is buried
+   `base_overlap` into the flat bottom and protrudes into `z < 0`. The shell
+   keeps its `z = 0` datum, so the footed front segment's floor and joint tab
+   line up with the footless segments behind it. **Self-skips when off** (the
+   default).
 9. **`BridgeClipFeature`** (fallback only) — when `lock_style == "clip"`, a small
    helper builds a **separate** bridge clip solid the generator exports as its own
    file alongside the segments; the integrated joint self-skips.
@@ -818,7 +862,7 @@ literal `custom`:
 Built can dispenser: soda (dia 66.0 x len 115.0 mm)
   total length 406.4 mm, 2 segments @ 203.2 mm each (identical footprint, slope-offset floor)
   capacity 6 cans overall (~3 per segment, nominal split)
-  slope 5.0 deg, side pattern hex, joint: dovetail (snap-detent), stack: on, gridfinity base: off
+  slope 2 deg, side pattern hex, joint: dovetail (snap-detent), stack: on, gridfinity base: off
   wrote .output/can_soda_406mm_seg1of2.stl
   …
 ```
@@ -891,8 +935,9 @@ split: `tests/test_cans.py`, `tests/test_can_config.py`, `tests/test_can_cli.py`
     non-decreasing in `total_length`.
 - **`outer_height` terms, slope-inclusive (Finding 1):** `outer_height == wall +
   lane_bore + top_rail + slope_rise_x` with `top_rail == wall` and
-  `slope_rise_x == seg_length · tan(radians(slope_deg))`; assert for soda at 5°
-  (`seg_length 203.2` → `slope_rise_x ≈ 17.77`, `outer_height ≈ 88.6`) with
+  `slope_rise_x == seg_length · tan(radians(slope_deg))`; assert for soda at the
+  2° default (`seg_length 203.2` → `slope_rise_x ≈ 7.10`, `outer_height ≈ 77.9`)
+  and at an explicit 5° (`17.77` / `88.6`) with
   `pytest.approx`, and that a steeper slope raises `outer_height`.
   `column_reserve_x == 2·wall` (`front_lip_base_x == wall`).
 - **Continuous-ramp offset (Finding 2):** `make_segments(config)[k].floor_base_z
@@ -1076,7 +1121,7 @@ or committed.
    stack-lock interface between two stacked units, **not** a print-splitting
    mechanism — vertical splitting essentially never triggers for a short
    dispenser.
-5. **Default floor slope `5.0°`; `--slope-deg` tunable** in the open interval
+5. **Default floor slope `2.0°` (low-profile; was `5.0°`); `--slope-deg` tunable** in the open interval
    `(0, 30)`. A flat (`0°`) floor is **deliberately excluded** — this is a gravity
    dispenser and needs a positive slope so cans roll; a non-gravity straight shelf
    is out of scope for v1.
@@ -1101,6 +1146,30 @@ or committed.
    segments share a footprint and height but are **not interchangeable** — the
    floor elevation differs per segment. The summary/README say "identical
    footprint, slope-offset floor," never "interchangeable."
+
+### Convergence-review resolutions (geometry)
+
+The first implementation review found the built solids did not match this
+design; all seven findings are fixed and pinned by integration tests:
+
+1. **Lane pinch** — the floor now starts at `bottom_z + wall` and the channel is
+   cut from the lowest floor top to the top rail, so measured vertical clearance
+   is ≥ `lane_bore` at the front, middle and back of every segment.
+2. **Pattern cut the floor** — hex/slot cells follow the ramp and stay
+   `PATTERN_WALL` above the local floor top (and below the top rail); the floor
+   band is hole-free under every pattern.
+3. **Continuous ramp** — `floor_base_z` is built into the solid (thickening slab,
+   footprint on `z = 0`); measured floor Z matches across every seam.
+4. **Floating dovetail** — moved into the floor slab as the drop-in tab/socket
+   above.
+5. **Floating stack lip** — lip and recess use the shared `shelf_height` /
+   `bottom_z` datums.
+6. **Tests** — one-connected-solid per segment, absolute clearance, floor solid
+   under pattern, seam floor continuity, shared top Z.
+7. **Status** — reverted to 🧭 designed pending the convergence verdict.
+
+The height guard now checks `shelf_height` (the tallest — and every — segment):
+`shelf_height > plate.usable_min + 1e-9` → `"dispenser too tall for the plate; …"`.
 
 ### Deferred to follow-ups (not in v1)
 
@@ -1159,7 +1228,7 @@ Every finding is resolved in the rewrite above; responses in finding order.
    the earlier wording that implied the shipped `usable_seg_len` was `usable_x`
    (it was `plate.usable_min`).
 6. **NIT — `--slope-deg` "~5" vs `5.0`, and `(0, 30)` forbids flat (ADDRESSED).**
-   Dropped the tilde everywhere — the default is `5.0°` consistently. Kept the open
+   Dropped the tilde everywhere — the default is `5.0°` consistently (later lowered to a low-profile `2.0°`). Kept the open
    `(0, 30)` interval deliberately and documented (Out of scope + Decision 5) that
    a flat `0°` floor is excluded because this is a gravity dispenser; a flat
    non-gravity shelf is a deferred follow-up.

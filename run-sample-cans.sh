@@ -19,12 +19,12 @@
 #   --plate          printer bed WxD in mm (default 256x256, Bambu Lab P1S)
 #   --plate-margin   keep-out margin per side, mm (default 10)
 #   --wall           shell / floor wall thickness, mm (default 2.0)
-#   --slope-deg      floor slope toward the front, degrees (0<slope<30; def 5.0)
+#   --slope-deg      floor slope toward the front, degrees (0<slope<30; def 2.0)
 #   --fit            snug / normal / loose clearance preset (default normal)
 #   --side-pattern   side-wall cutout: hex (default) / slots / solid
 #   --lock-style     segment joint (only when split): dovetail (default) / clip
 #   --no-stack       disable the vertical stacking interface
-#   --gridfinity-base add a Gridfinity foot base (default: plain sloped floor)
+#   --gridfinity-base add a Gridfinity foot base (default: plain flat bottom)
 #   --output-dir     output folder (default .output)
 #   --name           base file name (default derived from config)
 set -euo pipefail
@@ -60,7 +60,12 @@ bingrid can --type soda --total-length 16in --gridfinity-base \
 bingrid can --type soda --total-length 16in --side-pattern slots \
     --output-dir "$OUT" --name can_soda_16in_slots
 
-# Steeper floor slope (faster roll) via --slope-deg.
+# Steeper floor slope via --slope-deg: the defaults give a low-profile 2 deg
+# floor; 3 deg rolls more reliably if cans stall on your print (compare with
+# can_soda_16in).
+bingrid can --type soda --total-length 16in --slope-deg 3 \
+    --output-dir "$OUT" --name can_soda_16in_slope3
+# Much steeper floor (faster roll, taller shelf).
 bingrid can --type soda --total-length 16in --slope-deg 8 \
     --output-dir "$OUT" --name can_soda_16in_slope8
 
