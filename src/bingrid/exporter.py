@@ -14,7 +14,7 @@ from xml.sax.saxutils import quoteattr
 
 import cadquery as cq
 
-from .config import BinConfig, GridConfig, HolderConfig
+from .config import BinConfig, CanDispenserConfig, GridConfig, HolderConfig
 
 
 def _trim(value: float) -> str:
@@ -117,10 +117,49 @@ class ModelExporter:
         tail = tail[len("holder_"):]  # strip the leading 'holder_' tag
         return f"battery_{type_name}_{tail}"
 
+    def can_default_name(self, config: "CanDispenserConfig") -> str:
+        """Reproducible base name for a can dispenser config.
+
+        Pattern: ``can_<type-or-custom>_<len>mm`` with optional tags
+        ``_nostack`` (stacking off), ``_gf`` (gridfinity base on), ``_clip``
+        (lock-style clip). A 406 mm soda dispenser -> ``can_soda_406mm``; a
+        custom 70x120 can -> ``can_70x120_406mm``. Floats use the same
+        :func:`_trim` helper the bin/holder names use. The preset name is
+        recovered via a LAZY import of ``cans`` (keeping the module import path
+        light, the way the painted-export methods import trimesh lazily).
+        """
+        from . import cans
+
+        type_name = None
+        for name, preset in cans.PRESETS.items():
+            if (config.can_dia == preset.diameter
+                    and config.can_length == preset.length):
+                type_name = name
+                break
+        if type_name is None:
+            type_name = f"{_trim(config.can_dia)}x{_trim(config.can_length)}"
+
+        length_mm = int(round(config.total_length))
+        name = f"can_{type_name}_{length_mm}mm"
+        if not config.stack:
+            name += "_nostack"
+        if config.gridfinity_base:
+            name += "_gf"
+        if config.joint.style == "clip":
+            name += "_clip"
+        return name
+
+    def can_segment_name(self, base: str, index: int, count: int) -> str:
+        """Per-segment name: ``<base>_seg<index+1>of<count>``.
+
+        e.g. ``can_default_name`` + ``(0, 2)`` -> ``can_soda_406mm_seg1of2``.
+        """
+        return f"{base}_seg{index + 1}of{count}"
+
     def export(
         self,
         model: cq.Workplane,
-        config: GridConfig,
+        config: "GridConfig | BinConfig | CanDispenserConfig",
         name: str | None = None,
     ) -> List[Path]:
         """Export STL and STEP; returns the paths written."""

@@ -9,6 +9,7 @@ the old session-handoff note.
 | Gridfinity bins (foot, hollow body, stacking lip, split-lip export) | ✅ shipped | [baseplate-and-bins.md](baseplate-and-bins.md) |
 | Generic pocket holders (measure any item → pocket grid; batteries, tins, tools, containers) | ✅ shipped | [snug-fit-holder-bins.md](snug-fit-holder-bins.md) |
 | Battery presets (curated front-end over holder; AA/AAA/C/D/9V/CR2032/CR2025/CR2016/18650) | ✅ shipped | [snug-fit-holder-bins.md](snug-fit-holder-bins.md) |
+| Can-storage gravity dispenser (single-rail front-loader; plate-aware length segmentation; integrated dovetail+snap joint; presets soda/soda_slim/soup_small/soup_reg/chunky/tall) | ✅ shipped | [can-storage.md](can-storage.md) |
 
 Holders gained `--shape square|long|auto` (fit-count aspect preference) and
 `--orientation flat|upright` (stand a thin item on edge in a slot); coin cells
