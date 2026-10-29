@@ -34,11 +34,21 @@ class BatteryPreset:
     item_d: float | None
     item_dia: float | None
     height: float
+    # Pocket orientation the preset loads onto the holder: 'flat' (the default;
+    # the cell lies down) or 'upright' (the cell stands on edge in a thin slot).
+    # For an upright coin cell, ``height`` is the cell's THICKNESS (the thin
+    # axis) and ``item_dia`` is the STANDING dimension; the battery build maps
+    # them onto the holder's orientation model -- no new numeric fields.
+    orientation: str = "flat"
 
     def __post_init__(self) -> None:
         if self.shape not in ("rect", "round"):
             raise ValueError(
                 f"battery {self.name!r} shape must be 'rect' or 'round'"
+            )
+        if self.orientation not in ("flat", "upright"):
+            raise ValueError(
+                f"battery {self.name!r} orientation must be 'flat' or 'upright'"
             )
         if self.shape == "rect":
             if self.item_w is None or self.item_d is None:
@@ -63,17 +73,22 @@ class BatteryPreset:
             raise ValueError(f"battery {self.name!r} height must be positive")
 
 
-def _round(name: str, dia: float, height: float) -> BatteryPreset:
+def _round(
+    name: str, dia: float, height: float, orientation: str = "flat"
+) -> BatteryPreset:
     return BatteryPreset(
         name=name, shape="round", item_w=None, item_d=None,
-        item_dia=dia, height=height,
+        item_dia=dia, height=height, orientation=orientation,
     )
 
 
-def _rect(name: str, width: float, depth: float, height: float) -> BatteryPreset:
+def _rect(
+    name: str, width: float, depth: float, height: float,
+    orientation: str = "flat",
+) -> BatteryPreset:
     return BatteryPreset(
         name=name, shape="rect", item_w=width, item_d=depth,
-        item_dia=None, height=height,
+        item_dia=None, height=height, orientation=orientation,
     )
 
 
@@ -87,9 +102,9 @@ PRESETS: "dict[str, BatteryPreset]" = {
     "C": _round("C", 26.2, 50.0),
     "D": _round("D", 34.2, 61.5),
     "9V": _rect("9V", 26.5, 17.5, 48.5),
-    "CR2032": _round("CR2032", 20.0, 3.2),
-    "CR2025": _round("CR2025", 20.0, 2.5),
-    "CR2016": _round("CR2016", 20.0, 1.6),
+    "CR2032": _round("CR2032", 20.0, 3.2, orientation="upright"),
+    "CR2025": _round("CR2025", 20.0, 2.5, orientation="upright"),
+    "CR2016": _round("CR2016", 20.0, 1.6, orientation="upright"),
     "18650": _round("18650", 18.6, 65.2),
 }
 

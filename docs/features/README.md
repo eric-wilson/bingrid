@@ -10,6 +10,11 @@ the old session-handoff note.
 | Generic pocket holders (measure any item → pocket grid; batteries, tins, tools, containers) | ✅ shipped | [snug-fit-holder-bins.md](snug-fit-holder-bins.md) |
 | Battery presets (curated front-end over holder; AA/AAA/C/D/9V/CR2032/CR2025/CR2016/18650) | ✅ shipped | [snug-fit-holder-bins.md](snug-fit-holder-bins.md) |
 
+Holders gained `--shape square|long|auto` (fit-count aspect preference) and
+`--orientation flat|upright` (stand a thin item on edge in a slot); coin cells
+(CR2032/CR2025/CR2016) default upright. See
+[snug-fit-holder-bins.md](snug-fit-holder-bins.md).
+
 ## Conventions
 
 - Run CLIs from `src/`: `bingrid grid ...` (baseplate),

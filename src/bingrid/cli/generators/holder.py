@@ -68,6 +68,16 @@ OPTIONS = (
         default=None,
     ),
     OptionSpec(
+        "orientation", "--orientation", OptionType.CHOICE,
+        "pocket orientation: flat (lie down) or upright (thin on-edge slot)",
+        default="flat", choices=("flat", "upright"),
+    ),
+    OptionSpec(
+        "item_thickness", "--item-thickness", OptionType.FLOAT,
+        "item thickness (disc/card) for upright slots, mm", default=None,
+        required=True, prompt_when=(("orientation", "upright"),),
+    ),
+    OptionSpec(
         "count", "--count", OptionType.INT,
         "fit-count: total pockets wanted; picks the bin size", default=None,
     ),
@@ -403,6 +413,8 @@ def _make_holder(bin_cfg: BinConfig, args: Namespace) -> HolderConfig:
         item_d=args.item_d,
         item_dia=args.item_dia,
         item_height=args.item_height,
+        orientation=args.orientation,
+        item_thickness=args.item_thickness,
         fit=args.fit,
         fit_clearance=args.fit_clearance,
         pocket_wall=args.pocket_wall,
@@ -427,10 +439,18 @@ def _resolve_units(args: Namespace, bin_grid_x: int, bin_grid_y: int) -> int:
     """
     if args.units is not None:
         return args.units
-    if args.item_height is None:
-        return 3
 
-    needed_depth = max(args.item_height - args.proud, 0.0)
+    # Upright sizes the bin height from the STANDING dimension (the item lies on
+    # edge, so its vertical extent is item_dia (round) / item_d (rect), not
+    # item_height) minus proud; flat uses item_height - proud as before.
+    if args.orientation == "upright":
+        standing = args.item_dia if args.pocket_shape == "round" else args.item_d
+        needed_depth = max(standing - args.proud, 0.0)
+    else:
+        if args.item_height is None:
+            return 3
+        needed_depth = max(args.item_height - args.proud, 0.0)
+
     for units in range(1, 21):
         probe = _make_bin(args, bin_grid_x, bin_grid_y, units)
         available = probe.total_height - probe.cavity_bottom
@@ -537,6 +557,12 @@ def precheck(args: Namespace) -> "str | None":
         if args.item_w is not None or args.item_d is not None:
             return "round pockets take --item-dia, not --item-w/--item-d"
 
+    # Upright stands the item on edge in a thin slot, so the thin axis
+    # (--item-thickness) must be given (mirrors the config guard, reported as
+    # an exit-2 error string).
+    if args.orientation == "upright" and args.item_thickness is None:
+        return "upright orientation needs --item-thickness"
+
     return lip_paint_guards(args)
 
 
@@ -596,11 +622,14 @@ def build_and_export(
 
 def summary(config: HolderConfig, paths: "list[Path]") -> str:
     b = config.bin
+    shape_tag = config.pocket_shape
+    if config.orientation == "upright":
+        shape_tag += ", upright"
     lines = [
         f"Built gridfinity holder {b.grid_x}x{b.grid_y} "
         f"(height {b.overall_height:.1f} mm)",
         f"  pockets {config.grid_rows}x{config.grid_cols} "
-        f"= {config.pocket_count} ({config.pocket_shape})",
+        f"= {config.pocket_count} ({shape_tag})",
         f"  leftover margin x {config.leftover_x:.1f} mm, "
         f"y {config.leftover_y:.1f} mm",
     ]

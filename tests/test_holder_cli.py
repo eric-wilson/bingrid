@@ -132,6 +132,66 @@ def test_explicit_units_wins(app_mod):
     assert cfg.bin.height_units == 4
 
 
+# --- --orientation upright (FEAT-002) --------------------------------------
+
+def test_orientation_default_is_flat(app_mod):
+    args = _parse(app_mod, [])
+    assert args.orientation == "flat"
+
+
+def test_orientation_upright_builds_valid_config(app_mod):
+    args = _parse(app_mod, ["--x", "1", "--y", "1", "--pocket-shape", "round",
+                            "--item-dia", "20", "--orientation", "upright",
+                            "--item-thickness", "3.2", "--fit", "snug"])
+    cfg = _holder_spec().build_config(args)
+    assert cfg.orientation == "upright"
+    assert cfg.item_thickness == pytest.approx(3.2)
+    # Thin on-edge slot: pocket_w = thickness + 2c, pocket_d = dia + 2c.
+    assert cfg.pocket_w == pytest.approx(3.2 + 2 * 0.25)
+    assert cfg.pocket_d == pytest.approx(20.0 + 2 * 0.25)
+
+
+def test_upright_units_auto_fit_from_standing_dimension(app_mod):
+    # A 20 mm disc standing upright with 6 mm proud needs 14 mm of pocket
+    # depth; the bin auto-sizes units from the STANDING dimension, NOT from an
+    # item_height (none is given here).
+    args = _parse(app_mod, ["--x", "1", "--y", "1", "--pocket-shape", "round",
+                            "--item-dia", "20", "--orientation", "upright",
+                            "--item-thickness", "3.2", "--proud", "6"])
+    cfg = _holder_spec().build_config(args)
+    assert cfg.available_depth + 1e-9 >= 20.0 - 6.0
+    # Many thin slots fit across the interior.
+    assert cfg.pocket_count > 1
+
+
+def test_upright_naming_tag(app_mod, gridfinity, tmp_path):
+    args = _parse(app_mod, ["--x", "1", "--y", "1", "--pocket-shape", "round",
+                            "--item-dia", "20", "--orientation", "upright",
+                            "--item-thickness", "3.2"])
+    cfg = _holder_spec().build_config(args)
+    e = gridfinity.ModelExporter(tmp_path)
+    assert e.holder_default_name(cfg).endswith("_upright")
+
+
+def test_flat_naming_has_no_upright_tag(app_mod, gridfinity, tmp_path):
+    args = _parse(app_mod, ["--x", "1", "--y", "1", "--pocket-shape", "round",
+                            "--item-dia", "14.5"])
+    cfg = _holder_spec().build_config(args)
+    e = gridfinity.ModelExporter(tmp_path)
+    assert "_upright" not in e.holder_default_name(cfg)
+
+
+def test_orientation_option_is_choice_with_flat_default():
+    spec = _holder_spec().SPEC
+    opt = _opt(spec, "orientation")
+    assert opt.flag == "--orientation"
+    assert opt.default == "flat"
+    assert opt.choices == ("flat", "upright")
+    # orientation must appear BEFORE item_thickness (prompt_when earlier-dest).
+    dests = [o.dest for o in spec.options]
+    assert dests.index("orientation") < dests.index("item_thickness")
+
+
 # --- --shape aspect-aware fit-count selection ------------------------------
 
 # A round item big enough that exactly one pocket fits per cell (pocket dia

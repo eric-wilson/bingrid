@@ -100,6 +100,8 @@ class ModelExporter:
             name += f"_dia{_trim(config.item_dia)}"
         else:
             name += f"_{_trim(config.item_w)}x{_trim(config.item_d)}"
+        if config.orientation == "upright":
+            name += "_upright"
         return name
 
     def battery_default_name(self, config: HolderConfig, type_name: str) -> str:

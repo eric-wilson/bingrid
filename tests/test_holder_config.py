@@ -155,6 +155,123 @@ def test_item_height_depth_clamped_to_available(config_mod):
     assert h.resolved_pocket_depth == pytest.approx(h.available_depth)
 
 
+# --- orientation: upright slot (FEAT-002) ----------------------------------
+
+def test_round_upright_footprint_is_thin_slot(config_mod):
+    """Round upright (R2): thin axis = thickness + 2c, long axis = dia + 2c.
+
+    A CR2032-like disc (dia 20.0, thickness 3.2), fit snug (0.25/side):
+    pocket_w = 3.2 + 0.5 = 3.7; pocket_d = 20.0 + 0.5 = 20.5. standing_dim is
+    the diameter (R1).
+    """
+    h = config_mod.HolderConfig(
+        bin=_bin(config_mod, grid_x=1, grid_y=1), pocket_shape="round",
+        item_dia=20.0, item_thickness=3.2, orientation="upright", fit="snug",
+    )
+    assert h.pocket_w == pytest.approx(3.7)
+    assert h.pocket_d == pytest.approx(20.5)
+    assert h.standing_dim == pytest.approx(20.0)
+
+
+def test_rect_upright_footprint_r4_face_convention(config_mod):
+    """Rect upright (R4): thin axis = thickness + 2c, slot length = item_w + 2c.
+
+    item_thickness is the thin horizontal axis, item_w is the broad face lying
+    horizontal (slot length), item_d stands vertical (slot depth). With a card
+    item_w 54, item_d 85, item_thickness 1.0, fit normal (0.40/side):
+    pocket_w = 1.0 + 0.8 = 1.8; pocket_d = 54 + 0.8 = 54.8; standing_dim = 85.
+    """
+    b = _bin(config_mod, grid_x=2, grid_y=3, height_units=14)
+    h = config_mod.HolderConfig(
+        bin=b, pocket_shape="rect", item_w=54.0, item_d=85.0,
+        item_thickness=1.0, orientation="upright", fit="normal",
+    )
+    assert h.pocket_w == pytest.approx(1.8)
+    assert h.pocket_d == pytest.approx(54.8)
+    assert h.standing_dim == pytest.approx(85.0)
+
+
+def test_upright_depth_is_standing_dim_minus_proud(config_mod):
+    """Upright depth = standing_dim - proud, clamped to available (R3)."""
+    b = _bin(config_mod, grid_x=1, grid_y=1, height_units=6)
+    h = config_mod.HolderConfig(
+        bin=b, pocket_shape="round", item_dia=20.0, item_thickness=3.2,
+        orientation="upright", proud=6.0,
+    )
+    expected = min(20.0 - 6.0, h.available_depth)
+    assert h.resolved_pocket_depth == pytest.approx(expected)
+
+
+def test_upright_depth_clamped_to_available(config_mod):
+    # A short bin clamps the upright depth to the available span (the standing
+    # dim - proud would exceed it on a 1-unit bin).
+    b = _bin(config_mod, grid_x=1, grid_y=1, height_units=1)
+    h = config_mod.HolderConfig(
+        bin=b, pocket_shape="round", item_dia=20.0, item_thickness=3.2,
+        orientation="upright", proud=0.0,
+    )
+    assert h.resolved_pocket_depth == pytest.approx(h.available_depth)
+
+
+def test_upright_explicit_pocket_depth_wins(config_mod):
+    b = _bin(config_mod, grid_x=1, grid_y=1, height_units=6)
+    h = config_mod.HolderConfig(
+        bin=b, pocket_shape="round", item_dia=20.0, item_thickness=3.2,
+        orientation="upright", pocket_depth=10.0,
+    )
+    assert h.resolved_pocket_depth == pytest.approx(10.0)
+
+
+def test_upright_ignores_item_height_for_depth(config_mod):
+    """An upright pocket sinks by the standing dim, never item_height."""
+    b = _bin(config_mod, grid_x=1, grid_y=1, height_units=6)
+    h = config_mod.HolderConfig(
+        bin=b, pocket_shape="round", item_dia=20.0, item_thickness=3.2,
+        orientation="upright", item_height=999.0, proud=6.0,
+    )
+    assert h.resolved_pocket_depth == pytest.approx(
+        min(20.0 - 6.0, h.available_depth)
+    )
+
+
+@pytest.mark.parametrize("thickness", [None, 0.0, -1.0])
+def test_upright_requires_positive_item_thickness(config_mod, thickness):
+    with pytest.raises(ValueError):
+        config_mod.HolderConfig(
+            bin=_bin(config_mod, grid_x=1, grid_y=1), pocket_shape="round",
+            item_dia=20.0, item_thickness=thickness, orientation="upright",
+        )
+
+
+def test_flat_does_not_require_item_thickness(config_mod):
+    # Flat (the default) with item_thickness None stays valid.
+    h = config_mod.HolderConfig(
+        bin=_bin(config_mod, grid_x=1, grid_y=1), pocket_shape="round",
+        item_dia=14.5,
+    )
+    assert h.orientation == "flat"
+    assert h.item_thickness is None
+
+
+def test_flat_footprint_unchanged_by_orientation_field(config_mod):
+    # Flat footprint/depth are EXACTLY the current behavior regardless of the
+    # new orientation field defaulting to 'flat'.
+    h = config_mod.HolderConfig(
+        bin=_bin(config_mod, grid_x=1, grid_y=1), pocket_shape="rect",
+        item_w=26.5, item_d=17.5, fit="normal",
+    )
+    assert h.pocket_w == pytest.approx(27.3)
+    assert h.pocket_d == pytest.approx(18.3)
+
+
+def test_bad_orientation_rejected(config_mod):
+    with pytest.raises(ValueError, match="orientation must be"):
+        config_mod.HolderConfig(
+            bin=_bin(config_mod, grid_x=1, grid_y=1), pocket_shape="round",
+            item_dia=14.5, orientation="sideways",
+        )
+
+
 # --- bin delegation --------------------------------------------------------
 
 def test_delegates_bin_geometry(config_mod):

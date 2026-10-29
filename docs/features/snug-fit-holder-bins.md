@@ -171,6 +171,74 @@ Exactly one item-size set must be given for the chosen shape (`rect` → w+d,
 `round` → dia); mismatches exit with code 2 via `precheck`, same pattern as the
 existing lip/paint guards.
 
+### `--shape square|long|auto` (fit-count aspect preference)
+
+In **fit-count** mode the generator grows the bin to the smallest whole-cell
+size that holds the requested pockets. When several candidate bin sizes have the
+**same cell count** (e.g. 1×4, 2×2 and 4×1 all have four cells), `--shape`
+chooses among them. It only reorders candidates of equal cell count; it never
+changes which counts are tried or their order, and it is ignored when `--x`/`--y`
+pin the size.
+
+- `--shape auto` (default) — the historical order: count-ascending, then the
+  natural `gx` tie order (1×1, 2×1, 1×2, 2×2, …).
+- `--shape square` — within each cell-count group, prefer the most-square
+  candidate (ascending `|gx − gy|`).
+- `--shape long` — within each cell-count group, prefer the most-elongated
+  candidate (descending `max(gx, gy) / min(gx, gy)`), good for credit-card /
+  strip layouts.
+
+(This flag shipped with [FEAT-001]; `--orientation` below is independent of it.)
+
+### `--orientation flat|upright` (on-edge slots)
+
+By default a pocket holds the item **flat** (lying down) — the behavior above,
+unchanged. `--orientation upright` instead stands the item **on edge** in a thin
+rounded-rectangle **slot**, so you pack far more of a thin item (a disc, a
+credit/SD card, a PCB) into the same footprint. `flat` is the default, so every
+existing flat holder, battery and bin is byte-for-byte unchanged.
+
+The slot is a thin rounded-rectangle cut (not a cylinder, even for a round
+disc). You add one measurement — the **thin axis** — via `--item-thickness`:
+
+| Flag | Meaning |
+|------|---------|
+| `--orientation` | `flat` (default) or `upright`. |
+| `--item-thickness <mm>` | the item's thin axis; **required** when `--orientation upright`. |
+
+**Slot footprint (per side clearance `c`):** the thin axis is always across X,
+so `pocket_w = item_thickness + 2c`; the long axis of the on-edge face lies
+horizontal along Y, so `pocket_d = item_dia + 2c` (round) or `item_w + 2c`
+(rect).
+
+**Standing dimension (R1 — the vertical extent when upright):** `item_dia` for a
+round disc, `item_d` for a rectangular item. This is what the bin-height
+auto-fit sizes from (minus `--proud`), **not** `item_height` — an upright item's
+vertical extent is its standing dimension, not its lying-flat height.
+
+**Upright depth (R3):** the slot is cut `standing_dim − proud` deep, clamped to
+the available interior depth (the same `cavity_bottom = base_height + floor`
+clamp flat uses). An explicit `--pocket-depth` still wins verbatim and is
+guarded against breaching the floor.
+
+**Rect-upright face convention (R4):** `item_thickness` is the thin horizontal
+axis, `item_w` is the broad face width lying horizontal (the slot length), and
+`item_d` stands vertical (the slot depth). The face `item_w × item_d` stands up
+with `item_w` horizontal and `item_d` vertical. There is no `--upright-face`
+flag — the convention is fixed.
+
+**Use cases:** coin cells (CR2032/CR2025/CR2016) stored on edge pack a dense row
+into a 1×1; credit cards, SD cards and small PCBs stand upright like a card file
+or credit-card slot.
+
+**Coin cells default upright.** The coin-cell battery presets carry
+`orientation = upright` as a data field, so `bingrid battery --type CR2032`
+stands the cells on edge with no extra flags (see
+[Battery presets](#battery-presets)). For an upright coin cell the preset maps
+`height` → thickness and `item_dia` → the standing dimension, and the coin-cell
+proud clamp is **flat-only** so an upright cell standing ~20 mm tall keeps its
+full proud.
+
 ### Examples
 
 ```bash
@@ -185,6 +253,10 @@ bingrid holder --pocket-shape rect --item-w 26.5 --item-d 17.5 --count 8
 # AA holder: round pockets, fill a 1x1
 bingrid holder --x 1 --y 1 --pocket-shape round --item-dia 14.5 \
     --item-height 50 --proud 12 --fit snug
+
+# Upright CR2032 coin cells standing on edge in thin slots (dense row in a 1x1)
+bingrid holder --x 1 --y 1 --pocket-shape round --item-dia 20 \
+    --orientation upright --item-thickness 3.2 --fit snug
 
 # One big loose cradle to drop a non-Gridfinity container onto the grid
 # (R=C=1) -- e.g. a 60x30 mm parts tin that never had a Gridfinity bottom.
@@ -238,15 +310,26 @@ never type raw item dimensions for a known cell — you pick a type.
   `--3mf-paint`/`--color-band*`/`--output-dir`/`--name`). `--pocket-shape` is
   accepted but overridden by the preset, so its value is irrelevant.
 
-### Coin-cell proud clamp
+### Coin cells default upright
+
+CR2032/CR2025/CR2016 carry `orientation = upright` as a preset data field, so
+they stand on edge in thin slots by default (a dense row in a 1×1) with no extra
+flags. For an upright coin cell the preset maps `height` → the slot thickness
+(`--item-thickness`) and `item_dia` → the standing dimension (the vertical slot
+depth, per R1). The cylindrical cells (AA/AAA/C/D), the 9V block and the 18650
+stay `flat` and are unchanged.
+
+### Coin-cell proud clamp (flat only)
 
 The default `--proud` is 6.0 mm, which would drive the pocket depth non-positive
-for the thin coin cells (CR2032/CR2025/CR2016 are ≤ 3.2 mm tall). To let those
-build with no flags, the battery build **clamps** `--proud` so that at least
-`MIN_POCKET_DEPTH` (~2.5 mm) of pocket remains:
-`proud = min(proud, max(height − 2.5, 0))`. This clamp lives in the battery
-build only — it does **not** change `HolderConfig` validation, which still
-rejects a non-positive pocket depth for the raw `holder` path.
+for a thin coin cell lying **flat** (CR2032/CR2025/CR2016 are ≤ 3.2 mm tall). To
+let those build with no flags, the battery build **clamps** `--proud` so that at
+least `MIN_POCKET_DEPTH` (~2.5 mm) of pocket remains:
+`proud = min(proud, max(height − 2.5, 0))`. This clamp is now applied **only to
+flat presets** — an upright coin cell stands its full ~20 mm diameter tall, so
+it keeps the full 6 mm proud. The clamp lives in the battery build only; it does
+**not** change `HolderConfig` validation, which still rejects a non-positive
+pocket depth for the raw `holder` path.
 
 ### Custom items
 

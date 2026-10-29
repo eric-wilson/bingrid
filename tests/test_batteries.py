@@ -39,6 +39,13 @@ def test_seeded_dimensions_match():
     assert PRESETS["18650"].height == pytest.approx(65.2)
 
 
+def test_coin_cells_default_upright_others_flat():
+    for coin in ("CR2032", "CR2025", "CR2016"):
+        assert PRESETS[coin].orientation == "upright"
+    for flat in ("AA", "AAA", "C", "D", "9V", "18650"):
+        assert PRESETS[flat].orientation == "flat"
+
+
 def test_type_help_mentions_every_type_and_holder_note():
     text = type_help()
     for name in EXPECTED_ORDER:

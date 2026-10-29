@@ -175,6 +175,50 @@ def test_bounding_box_unchanged(gridfinity, tmp_path):
     assert cfg.length == pytest.approx(cfg.bin.grid_y * cfg.bin.pitch - 0.5)
 
 
+# --- orientation: upright slot (FEAT-002) ----------------------------------
+
+def test_round_upright_is_valid_and_denser_than_flat(gridfinity, tmp_path):
+    """An upright coin-cell-like holder (dia 20, thickness 3.2) in a 1x1 is a
+    valid solid with MANY more pockets than the same item built flat, and keeps
+    the N*pitch - 0.5 footprint."""
+    b = gridfinity.BinConfig(grid_x=1, grid_y=1, height_units=6)
+    flat = gridfinity.HolderConfig(
+        bin=b, pocket_shape="round", item_dia=20.0, fit="snug",
+    )
+    upright = gridfinity.HolderConfig(
+        bin=b, pocket_shape="round", item_dia=20.0, item_thickness=3.2,
+        orientation="upright", fit="snug",
+    )
+    assert upright.pocket_count > flat.pocket_count
+
+    model = _holder(gridfinity, upright).build()
+    assert model.val().isValid()
+
+    insp = _export_inspect(gridfinity, model, tmp_path)
+    # Slice just above the slot floor and compare hole counts to the flat build.
+    floor_up = max(
+        upright.total_height - upright.resolved_pocket_depth,
+        upright.cavity_bottom,
+    )
+    prof_up = insp.slice_at(floor_up + 1.0)
+
+    flat_model = _holder(gridfinity, flat).build()
+    insp_flat = _export_inspect(gridfinity, flat_model, tmp_path, fname="flat.stl")
+    floor_flat = max(
+        flat.total_height - flat.resolved_pocket_depth, flat.cavity_bottom
+    )
+    prof_flat = insp_flat.slice_at(floor_flat + 1.0)
+
+    if prof_up is None or prof_flat is None:
+        pytest.skip("trimesh 2D section extras unavailable")
+    assert prof_up.hole_count > prof_flat.hole_count
+
+    # Footprint still N*pitch - 0.5.
+    assert insp.extents[0] == pytest.approx(upright.width, abs=0.1)
+    assert insp.extents[1] == pytest.approx(upright.length, abs=0.1)
+    assert upright.width == pytest.approx(upright.bin.grid_x * upright.bin.pitch - 0.5)
+
+
 # --- still seats / unions into a plate --------------------------------------
 
 def test_holder_unions_into_2x2_plate(gridfinity):

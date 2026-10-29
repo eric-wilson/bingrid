@@ -903,6 +903,11 @@ class HolderConfig:
     item_d: float | None = None          # rect item depth, mm
     item_dia: float | None = None        # round item diameter, mm
     item_height: float | None = None     # item height, mm (with proud -> depth)
+    # Pocket orientation: 'flat' (the default -- the item lies down, the current
+    # behavior) or 'upright' (the item stands on edge in a thin rounded-rect
+    # slot). Upright needs the thin axis measured via ``item_thickness``.
+    orientation: str = "flat"            # 'flat' or 'upright'
+    item_thickness: float | None = None  # thin-axis thickness for upright, mm
     fit: str = "normal"                  # 'snug' / 'normal' / 'loose' preset
     fit_clearance: float | None = None   # explicit per-side clearance, mm
     pocket_wall: float = 1.2             # rib thickness between pockets, mm
@@ -922,6 +927,16 @@ class HolderConfig:
             raise ValueError("pocket_shape must be 'rect' or 'round'")
         if self.fit not in FIT_PRESETS:
             raise ValueError("fit must be 'snug', 'normal' or 'loose'")
+        if self.orientation not in ("flat", "upright"):
+            raise ValueError("orientation must be 'flat' or 'upright'")
+        # Upright stands the item on edge in a thin slot, so the thin axis
+        # (``item_thickness``) is required and must be positive. Flat never
+        # reads it, so flat with item_thickness None stays valid.
+        if self.orientation == "upright":
+            if self.item_thickness is None or self.item_thickness <= 0:
+                raise ValueError(
+                    "upright orientation needs item_thickness > 0"
+                )
         # Exactly one item-size set for the shape: rect needs w AND d and must
         # NOT be given a diameter; round needs a diameter and must NOT be given
         # w/d. (The CLI precheck guards this too; validating here keeps the
@@ -952,7 +967,8 @@ class HolderConfig:
             raise ValueError("pocket corner radius cannot be negative")
         if self.proud < 0:
             raise ValueError("proud cannot be negative")
-        for name in ("item_w", "item_d", "item_dia", "item_height"):
+        for name in ("item_w", "item_d", "item_dia", "item_height",
+                     "item_thickness"):
             value = getattr(self, name)
             if value is not None and value <= 0:
                 raise ValueError(f"{name} must be positive")
@@ -1000,21 +1016,53 @@ class HolderConfig:
 
     @property
     def pocket_w(self) -> float:
-        """Pocket footprint width, mm.
+        """Pocket footprint width (across X), mm.
 
-        Rect: ``item_w + 2 x clearance``. Round: the pocket diameter (a round
-        pocket has a square footprint for layout -- width == depth == diameter).
+        Flat (the default, current behavior EXACTLY): rect is
+        ``item_w + 2 x clearance``; round is the pocket diameter (a round pocket
+        has a square footprint for layout -- width == depth == diameter).
+
+        Upright (R2): the item stands on edge in a thin slot whose THIN axis is
+        always across X, so ``pocket_w = item_thickness + 2 x clearance`` for
+        both shapes -- the standing item is only as wide as its thickness.
         """
+        if self.orientation == "upright":
+            return self.item_thickness + 2 * self.resolved_clearance
         if self.pocket_shape == "round":
             return self.pocket_dia
         return self.item_w + 2 * self.resolved_clearance
 
     @property
     def pocket_d(self) -> float:
-        """Pocket footprint depth, mm (see :meth:`pocket_w`)."""
+        """Pocket footprint depth (along Y), mm (see :meth:`pocket_w`).
+
+        Flat: rect is ``item_d + 2 x clearance``; round is the pocket diameter.
+
+        Upright (R2): the LONG axis of the on-edge face lies horizontal along Y
+        -- ``item_dia + 2 x clearance`` for a round disc, ``item_w + 2 x
+        clearance`` for a rect card (R4: ``item_w`` is the broad face width
+        lying horizontal).
+        """
+        if self.orientation == "upright":
+            if self.pocket_shape == "round":
+                return self.item_dia + 2 * self.resolved_clearance
+            return self.item_w + 2 * self.resolved_clearance
         if self.pocket_shape == "round":
             return self.pocket_dia
         return self.item_d + 2 * self.resolved_clearance
+
+    @property
+    def standing_dim(self) -> float:
+        """Vertical dimension when upright (the item's standing height), mm (R1).
+
+        Round discs stand on their diameter (``item_dia``); rect cards stand on
+        ``item_d`` (R4: ``item_d`` is the axis that stands vertical, the slot
+        depth). Meaningful only for upright orientation; used by the upright
+        depth rule and the CLI standing-dimension unit auto-fit.
+        """
+        if self.pocket_shape == "round":
+            return self.item_dia
+        return self.item_d
 
     # --- interior (delegates to the bin) -----------------------------------
 
@@ -1108,16 +1156,25 @@ class HolderConfig:
     def resolved_pocket_depth(self) -> float:
         """Cavity depth cut down from the top of the body interior, mm.
 
-        Resolution order: an explicit ``pocket_depth`` wins and is used
-        verbatim (so an over-deep value is caught by the floor-breach guard in
-        ``__post_init__`` rather than silently shrunk); else if ``item_height``
-        is given the depth is ``item_height - proud`` (so the item stands
-        ``proud`` mm above the wall), clamped to the available depth because the
-        units auto-fit already sizes the bin to the item; else the full
-        available depth (pockets go to the floor).
+        An explicit ``pocket_depth`` always wins and is used verbatim (so an
+        over-deep value is caught by the floor-breach guard in ``__post_init__``
+        rather than silently shrunk), for both orientations.
+
+        Flat (current behavior): else if ``item_height`` is given the depth is
+        ``item_height - proud`` (so the item stands ``proud`` mm above the
+        wall), clamped to the available depth because the units auto-fit already
+        sizes the bin to the item; else the full available depth (pockets go to
+        the floor).
+
+        Upright (R3): the standing item is sunk by its STANDING dimension, so
+        depth is ``standing_dim - proud`` clamped to the available depth.
+        ``item_height`` is irrelevant to an upright pocket -- the item lies on
+        edge, so its vertical extent is the standing dimension, not its height.
         """
         if self.pocket_depth is not None:
             return self.pocket_depth
+        if self.orientation == "upright":
+            return min(self.standing_dim - self.proud, self.available_depth)
         if self.item_height is not None:
             return min(self.item_height - self.proud, self.available_depth)
         return self.available_depth

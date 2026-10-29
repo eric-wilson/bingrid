@@ -963,11 +963,36 @@ class PocketGridFeature(BinFeature):
     ) -> cq.Workplane:
         """One pocket cut tool, centered on ``(cx, cy)`` with floor at ``floor_z``.
 
-        Round: a vertical cylinder of ``pocket_dia`` diameter. Rect: a box of
-        ``pocket_w x pocket_d`` with its four vertical edges filleted to
+        Flat (the default, current behavior verbatim) -- round: a vertical
+        cylinder of ``pocket_dia`` diameter; rect: a box of ``pocket_w x
+        pocket_d`` with its four vertical edges filleted to
         ``pocket_corner_radius`` (guarded on > 0, the same pattern the body and
-        cavity use). Both are ``cut_height`` tall so they over-cut the mouth.
+        cavity use).
+
+        Upright: a thin rounded-RECTANGLE slot of ``pocket_w x pocket_d`` built
+        exactly like the flat rect pocket -- regardless of ``pocket_shape`` (a
+        round disc standing on edge needs a rect slot, NOT a cylinder, so this
+        branch never reads ``pocket_dia``). The ``|Z`` fillet is clamped to
+        ``min(pocket_corner_radius, pocket_w/2 - eps)`` so the thin axis never
+        over-fillets into a non-manifold tool.
+
+        All tools are ``cut_height`` tall so they over-cut the mouth.
         """
+        if config.orientation == "upright":
+            pocket = cq.Workplane("XY").box(
+                config.pocket_w,
+                config.pocket_d,
+                cut_height,
+                centered=(True, True, False),
+            )
+            if config.pocket_corner_radius > 0:
+                radius = min(
+                    config.pocket_corner_radius, config.pocket_w / 2.0 - 1e-6
+                )
+                if radius > 0:
+                    pocket = pocket.edges("|Z").fillet(radius)
+            return pocket.translate((cx, cy, floor_z))
+
         if config.pocket_shape == "round":
             solid = cq.Solid.makeCylinder(
                 config.pocket_dia / 2.0,

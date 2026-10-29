@@ -30,8 +30,14 @@ from . import holder
 MIN_POCKET_DEPTH = 2.5
 
 # The item-dimension flags the preset replaces: dropped from the battery option
-# list so the battery CLI never exposes a raw --item-* flag.
-_REMOVED_DESTS = frozenset({"item_w", "item_d", "item_dia", "item_height"})
+# list so the battery CLI never exposes a raw --item-* flag. ``orientation`` and
+# ``item_thickness`` are preset-driven too (a known cell knows whether it stands
+# upright and how thick it is), so they are dropped as well -- build_config sets
+# both onto the namespace from the chosen preset.
+_REMOVED_DESTS = frozenset(
+    {"item_w", "item_d", "item_dia", "item_height",
+     "orientation", "item_thickness"}
+)
 
 _TYPE_OPTION = OptionSpec(
     "type", "--type", OptionType.CHOICE,
@@ -78,10 +84,20 @@ def build_config(args: Namespace) -> HolderConfig:
         args.item_dia = None
     args.item_height = preset.height
 
-    # Coin-cell proud clamp: a thin cell (e.g. CR2016 at 1.6 mm) would otherwise
-    # resolve a non-positive pocket depth under the 6 mm default proud. Clamp
-    # proud so at least MIN_POCKET_DEPTH of depth remains, never raising it.
-    args.proud = min(args.proud, max(preset.height - MIN_POCKET_DEPTH, 0.0))
+    # Orientation: upright coin cells stand on edge in a thin slot. The slot's
+    # thin axis is the cell's thickness (its ``height``), and the standing
+    # dimension is ``item_dia`` (kept above). A flat cell carries no thickness.
+    args.orientation = preset.orientation
+    args.item_thickness = preset.height if preset.orientation == "upright" else None
+
+    # Coin-cell proud clamp (FLAT ONLY): a thin FLAT cell (e.g. CR2016 at 1.6 mm
+    # lying down) would otherwise resolve a non-positive pocket depth under the
+    # 6 mm default proud. Clamp proud so at least MIN_POCKET_DEPTH of depth
+    # remains, never raising it. An UPRIGHT coin cell stands its full diameter
+    # (~20 mm) tall, so it keeps the full default proud -- the clamp must not
+    # shrink it.
+    if preset.orientation == "flat":
+        args.proud = min(args.proud, max(preset.height - MIN_POCKET_DEPTH, 0.0))
 
     # Delegate to holder's resolution path verbatim (DRY).
     units_hint = holder._resolve_units(args, 1, 1)

@@ -94,6 +94,16 @@ def test_holder_rect_missing_dim_exits_2(app, tmp_path, capsys):
     assert not list(tmp_path.glob("*"))
 
 
+def test_holder_upright_without_thickness_exits_2(app, tmp_path, capsys):
+    rc = app.main(
+        ["holder", "--pocket-shape", "round", "--item-dia", "20",
+         "--orientation", "upright", "--output-dir", str(tmp_path)]
+    )
+    assert rc == 2
+    assert "error:" in capsys.readouterr().out
+    assert not list(tmp_path.glob("*"))
+
+
 def test_holder_item_wider_than_interior_exits_2(app, tmp_path, capsys):
     # A 60 mm item pinned to a 1x1 bin cannot fit the ~39 mm interior.
     rc = app.main(
