@@ -1,8 +1,8 @@
 # Can-storage dispenser — design
 
-**Status:** 🧭 designed (sloped-shoebox rework implemented and in convergence
-review: X-frame config + geometry, `--slope-deg` / `--side-pattern` CLI,
-flat-top equal-height segments, floor-slab drop-in dovetail only when split).
+**Status:** ✅ shipped (sloped-shoebox rework: X-frame config + geometry,
+`--slope-deg` / `--side-pattern` CLI, flat-top equal-height segments,
+floor-slab drop-in dovetail only when split).
 
 ## Idea
 
