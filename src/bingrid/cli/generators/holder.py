@@ -210,6 +210,24 @@ OPTIONS = (
         prompt_when=(("stacking_lip", True),),
     ),
     OptionSpec(
+        "slim", "--slim", OptionType.BOOL,
+        "slim preset: bundle thinner-wall defaults for a stationary tray "
+        "that only cradles its items (no stacking). Lowers --wall to 0.8, "
+        "--floor to 0.8, and --pocket-wall to 0.8, and turns the stacking "
+        "lip off -- a lighter, faster print. It touches ONLY those four "
+        "values; pocket shape, corner radius, proud, and height units are "
+        "left alone, so it composes with round OR square pockets. Explicit "
+        "flags win: any of --wall / --floor / --pocket-wall / "
+        "--stacking-lip / --no-stacking-lip you pass yourself is kept as "
+        "typed and the slim value is applied only to the ones left at their "
+        "default",
+        default=False, bool_style=BoolStyle.POSITIVE_ON,
+        prompt_label="Slim preset",
+        prompt_help="bundle thinner-wall stationary-tray defaults (wall/"
+                    "floor/pocket-wall 0.8, stacking lip off); explicit "
+                    "flags you set yourself are kept",
+    ),
+    OptionSpec(
         "split_lip", "--split-lip", OptionType.BOOL,
         "export the body and lip as separate STL meshes", default=False,
         bool_style=BoolStyle.POSITIVE_ON,
@@ -521,6 +539,46 @@ def build_config(args: Namespace) -> HolderConfig:
     units = _resolve_units(args, grid_x, grid_y)
     bin_cfg = _make_bin(args, grid_x, grid_y, units)
     return _make_holder(bin_cfg, args)
+
+
+# The four defaults the --slim preset bundles: thinner body wall, thinner
+# floor, thinner inter-pocket rib, and no stacking lip -- a lighter, faster
+# print for a tray that only cradles its items. Applied ONLY to dests the user
+# left at their default (see apply_slim_preset).
+_SLIM_DEFAULTS = (
+    ("wall", 0.8),
+    ("floor", 0.8),
+    ("pocket_wall", 0.8),
+    ("stacking_lip", False),
+)
+
+
+def apply_slim_preset(args: Namespace, explicit_dests: "set[str]") -> None:
+    """Apply the ``--slim`` thinner-wall preset onto the namespace in place.
+
+    This is the SINGLE home of the slim logic; both the holder AND the battery
+    generators share it, because the dispatcher routes every run through here
+    (``app._run_tail``) before ``build_config``, and battery's ``build_config``
+    delegates to holder. It is a pure side-effect on the namespace: nothing else
+    is read or mutated, so it stays compatible with battery's preset-loading
+    path (which overwrites pocket shape / item dims but never the four thickness
+    / lip dests slim touches).
+
+    ``explicit_dests`` is the set of dests the user passed explicitly on the
+    command line (computed at the argparse layer in ``app``). When ``--slim`` is
+    set, each of ``wall`` / ``floor`` / ``pocket_wall`` / ``stacking_lip`` is
+    lowered to its slim value ONLY where the user did NOT pass the corresponding
+    explicit flag -- so explicit flags always win (``--slim --wall 1.2`` keeps
+    ``wall=1.2``; ``--slim --stacking-lip`` keeps the lip on). When ``--slim`` is
+    not set -- or the namespace has no ``slim`` attribute at all (a generator
+    without the flag, e.g. ``bin`` / ``grid``) -- this is a no-op. ``--slim``
+    touches NOTHING outside those four dests.
+    """
+    if not getattr(args, "slim", False):
+        return
+    for dest, slim_value in _SLIM_DEFAULTS:
+        if dest not in explicit_dests:
+            setattr(args, dest, slim_value)
 
 
 def lip_paint_guards(args: Namespace) -> "str | None":

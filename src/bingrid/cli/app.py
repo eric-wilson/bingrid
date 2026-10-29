@@ -18,12 +18,20 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 from typing import Sequence
 
 from ..exporter import ModelExporter
 from . import argparse_builder
 from .registry import REGISTRY
-from .schema import GeneratorSpec
+from .schema import BoolStyle, GeneratorSpec, OptionSpec, OptionType
+
+_SCALAR_ARGPARSE_TYPE = {
+    OptionType.INT: int,
+    OptionType.FLOAT: float,
+    OptionType.STR: str,
+    OptionType.PATH: Path,
+}
 
 
 def _build_top_parser() -> argparse.ArgumentParser:
@@ -49,6 +57,83 @@ def _build_top_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _add_suppressed_option(sub: argparse.ArgumentParser, opt: OptionSpec) -> None:
+    """Add ``opt`` to a sentinel parser with ``default=argparse.SUPPRESS``.
+
+    Mirrors the four argument shapes of ``argparse_builder._add_option``
+    (scalar ``type=``, CHOICE ``choices=``, and the three BOOL styles) but
+    forces ``default=argparse.SUPPRESS`` on every argument so a dest lands in
+    the parsed namespace ONLY when the user actually passed its flag. This is
+    the explicit-vs-default detector: the real builder bakes concrete defaults
+    (so it cannot tell "typed the default" from "unset"), and it is load-bearing
+    and shared by every option, so rather than thread SUPPRESS through it we
+    duplicate the small construction here against a throwaway parser. For a PAIR
+    bool, BOTH the positive (store_true) and negative (store_false) flags map to
+    the same dest with SUPPRESS and NO set_defaults, so passing either member
+    (e.g. --stacking-lip or --no-stacking-lip) counts as explicit.
+    """
+    dest = opt.dest
+    if opt.type in _SCALAR_ARGPARSE_TYPE:
+        sub.add_argument(
+            opt.flag, dest=dest, type=_SCALAR_ARGPARSE_TYPE[opt.type],
+            default=argparse.SUPPRESS, help=argparse.SUPPRESS,
+        )
+        return
+    if opt.type is OptionType.CHOICE:
+        sub.add_argument(
+            opt.flag, dest=dest, type=str, choices=list(opt.choices),
+            default=argparse.SUPPRESS, help=argparse.SUPPRESS,
+        )
+        return
+    if opt.type is OptionType.BOOL:
+        if opt.bool_style is BoolStyle.POSITIVE_ON:
+            sub.add_argument(
+                opt.flag, dest=dest, action="store_true",
+                default=argparse.SUPPRESS, help=argparse.SUPPRESS,
+            )
+        elif opt.bool_style is BoolStyle.NEGATIVE_OFF:
+            sub.add_argument(
+                opt.flag, dest=dest, action="store_false",
+                default=argparse.SUPPRESS, help=argparse.SUPPRESS,
+            )
+        else:  # BoolStyle.PAIR -- no set_defaults, so dest appears iff passed
+            sub.add_argument(
+                opt.flag, dest=dest, action="store_true",
+                default=argparse.SUPPRESS, help=argparse.SUPPRESS,
+            )
+            sub.add_argument(
+                opt.negative_flag, dest=dest, action="store_false",
+                default=argparse.SUPPRESS, help=argparse.SUPPRESS,
+            )
+        return
+
+
+def _explicit_dests(argv: Sequence[str]) -> "set[str]":
+    """The set of option dests the user passed explicitly in ``argv``.
+
+    Builds a throwaway parser that mirrors the registry's subparsers but whose
+    every argument defaults to ``argparse.SUPPRESS`` (see
+    ``_add_suppressed_option``), parses the SAME argv against it, and returns
+    the dests present in the result -- i.e. the flags the user actually typed.
+    This feeds ``holder.apply_slim_preset`` so ``--slim`` lowers only the
+    defaults the user left untouched. Kept beside ``_build_top_parser`` for
+    symmetry; it NEVER changes the real parser's emitted arguments.
+    """
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument(
+        "--no-input", dest="no_input", action="store_true",
+        default=argparse.SUPPRESS, help=argparse.SUPPRESS,
+    )
+    parser = argparse.ArgumentParser(prog="bingrid", parents=[parent])
+    subparsers = parser.add_subparsers(dest="item")
+    for spec in REGISTRY.specs():
+        sub = subparsers.add_parser(spec.name, parents=[parent])
+        for opt in spec.options:
+            _add_suppressed_option(sub, opt)
+    ns, _ = parser.parse_known_args(list(argv))
+    return set(vars(ns))
+
+
 def _find_subcommand_index(argv: Sequence[str], names: Sequence[str]) -> int:
     """Index of the first non-dash token that is a registered name, else -1."""
     for i, token in enumerate(argv):
@@ -57,8 +142,25 @@ def _find_subcommand_index(argv: Sequence[str], names: Sequence[str]) -> int:
     return -1
 
 
-def _run_tail(spec: GeneratorSpec, ns: argparse.Namespace) -> int:
-    """precheck -> build_config (ValueError guard) -> build_and_export -> summary."""
+def _run_tail(
+    spec: GeneratorSpec, ns: argparse.Namespace,
+    explicit_dests: "set[str] | None" = None,
+) -> int:
+    """slim preset -> precheck -> build_config -> build_and_export -> summary.
+
+    ``explicit_dests`` names the flags the user typed (``None`` for the
+    interactive walkthrough and the bare-subcommand reparse, which carry no
+    explicit set); it gates ``holder.apply_slim_preset`` so ``--slim`` lowers
+    only the four thickness / lip defaults the user left untouched. The preset
+    runs on the namespace BEFORE ``build_config`` reads it, so both the holder
+    and the battery generators inherit it (battery's ``build_config`` delegates
+    to holder's resolution path).
+    """
+    from .generators import holder
+
+    holder.apply_slim_preset(
+        ns, explicit_dests if explicit_dests is not None else set()
+    )
     if spec.precheck is not None:
         message = spec.precheck(ns)
         if message is not None:
@@ -129,6 +231,8 @@ def main(argv: "Sequence[str] | None" = None) -> int:
         ns = parser.parse_args([spec.name])
         return _run_tail(spec, ns)
 
-    # Mode 1/4: subcommand + options; non-interactive regardless of TTY.
+    # Mode 1/4: subcommand + options; non-interactive regardless of TTY. The
+    # explicit-dest set is computed from the SAME argv so --slim lowers only the
+    # defaults the user did not type (see _explicit_dests / apply_slim_preset).
     ns = parser.parse_args(argv)
-    return _run_tail(spec, ns)
+    return _run_tail(spec, ns, _explicit_dests(argv))
