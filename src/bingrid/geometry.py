@@ -1091,6 +1091,13 @@ class GridfinityBin:
 # =========================================================================
 
 
+# Side-wall cutout pattern library constants (NOT CLI flags in v1): the cell
+# flat-to-flat (hex) / slot width and the solid web between cells. PATTERN_WALL
+# is a fixed library constant -- it does NOT track --wall.
+PATTERN_CELL = 12.0
+PATTERN_WALL = 2.0
+
+
 @dataclass(frozen=True)
 class SegmentSpec:
     """Per-segment facts a :class:`DispenserFeature` needs, built by the
@@ -1098,19 +1105,24 @@ class SegmentSpec:
 
     One :class:`CanDispenserConfig` + a different ``SegmentSpec`` builds each
     segment. ``index`` is 0-based; ``count`` is the total segment count;
-    ``length`` is this segment's feed-axis length (``config.seg_length``);
-    ``is_first`` carries the top load throat, ``is_last`` carries the bottom
-    dispense mouth; ``male_top`` / ``female_bottom`` say which joint faces this
-    segment carries.
+    ``length`` is this segment's roll-axis (X) length (``config.seg_length``);
+    ``is_front`` carries the front lip (the ``x = 0`` low end of the whole
+    shelf), ``is_back`` carries the full-height back stop; ``male_pos`` /
+    ``female_neg`` say which X-seam joint faces this segment carries
+    (``male_pos`` on the ``+X``/back face, ``female_neg`` on the ``-X``/front
+    face). ``floor_base_z`` is the continuous-ramp floor offset
+    ``index * seg_length * tan(radians(slope_deg))`` so a split shelf's floor is
+    one unbroken ramp (no sawtooth at seams -- design Finding 2).
     """
 
     index: int
     count: int
     length: float
-    is_first: bool
-    is_last: bool
-    male_top: bool
-    female_bottom: bool
+    is_front: bool
+    is_back: bool
+    male_pos: bool
+    female_neg: bool
+    floor_base_z: float
 
 
 class DispenserFeature(ABC):
@@ -1133,41 +1145,41 @@ class DispenserFeature(ABC):
         raise NotImplementedError
 
 
-def _lane_cavity(config: CanDispenserConfig, height: float) -> cq.Workplane:
-    """The rolling-channel cut tool: a rounded rectangular prism along Z.
+def _lane_channel(
+    config: CanDispenserConfig, length: float, over: float = 2.0
+) -> cq.Workplane:
+    """The rolling-channel cut tool for the lane, running along X.
 
-    Width ``lane_width`` (X, the can-length axis), depth ``lane_bore`` (Y, the
-    rolling diameter), extruded ``height`` tall from z=0. The four vertical
-    (Z-parallel) corners are rounded to half the bore so the Y profile follows
-    the can's cylindrical shape (a stadium-ish channel), while the straight
-    side walls carry the can's length. Centered on the origin in XY.
+    A box spanning ``length + 2*over`` along X (with ``over`` over-cut at each
+    end so the seam faces open cleanly and cans pass between segments),
+    ``lane_bore`` across Z, ``lane_width`` across Y. Built with its X span
+    centered on the origin and its base on z=0; the caller places it in Z. The
+    floor feature later fills the sloped solid below the can, so this channel is
+    only the upper rolling envelope. The four X-running corners are rounded so a
+    can (round in the Y-Z plane) rolls without catching.
     """
-    cavity = cq.Workplane("XY").box(
+    channel = cq.Workplane("YZ").box(
         config.lane_width,
         config.lane_bore,
-        height,
-        centered=(True, True, False),
+        length + 2 * over,
+        centered=(True, True, True),
     )
-    # A can lying on its side (axis along X) presents a rectangle on every Z
-    # slice, so a rectangular channel is the correct cross-section; round the
-    # four vertical corners modestly for printability (a quarter of the shorter
-    # side, clamped so the fillet never approaches half-width where it would
-    # collapse the channel into a degenerate solid).
     radius = min(config.lane_bore, config.lane_width) / 4.0
     if radius > 0:
-        cavity = cavity.edges("|Z").fillet(radius)
-    return cavity
+        channel = channel.edges("|X").fillet(radius)
+    return channel
 
 
 class LaneShellFeature(DispenserFeature):
-    """The outer rectangular shell with the rolling channel cut through along Z.
+    """The outer box with the rolling channel cut through along X.
 
     FIRST feature in the pipeline: it seeds the solid from an empty workplane
-    (like :class:`BinBodyFeature`), builds the ``outer_width x outer_depth x
-    segment.length`` shell with its bottom cap on ``bottom_z`` (= 0), rounds the
-    four outer vertical corners for printability, then cuts the lane cavity
-    through the whole segment (open at top and bottom so cans pass between
-    stacked segments).
+    (like :class:`BinBodyFeature`), builds the ``seg_length (X) x outer_width
+    (Y) x outer_height (Z)`` shell with its bottom on ``bottom_z`` (= 0), rounds
+    the four outer X-running corners for printability, then cuts the lane
+    channel through the whole segment along X (open on both X seam faces so cans
+    pass between segments). The segment is built in its own local frame with
+    ``x`` in ``[0, seg_length]`` and ``z`` from ``bottom_z``.
     """
 
     def apply(
@@ -1176,74 +1188,51 @@ class LaneShellFeature(DispenserFeature):
         config: CanDispenserConfig,
         segment: SegmentSpec,
     ) -> cq.Workplane:
-        shell = cq.Workplane("XY").box(
-            config.outer_width,
-            config.outer_depth,
-            segment.length,
-            centered=(True, True, False),
-        )
-        # Round the four outer vertical corners (never grows the footprint).
-        r = min(config.outer_width, config.outer_depth) / 2.0
-        corner = min(config.wall, r - 1e-6)
-        if corner > 0:
-            shell = shell.edges("|Z").fillet(corner)
-        shell = shell.translate((0, 0, config.bottom_z))
-        # Cut the rolling channel through top and bottom (1 mm over-cut each end
-        # so the mouth punches cleanly and segments pass cans between them).
-        cavity = _lane_cavity(config, segment.length + 2.0).translate(
-            (0, 0, config.bottom_z - 1.0)
-        )
-        return shell.cut(cavity)
-
-
-class FrontDispenseFeature(DispenserFeature):
-    """On ``is_last`` only: the bottom-front dispense mouth + retaining lip.
-
-    The front wall (the ``+Y`` wall) is left solid from ``bottom_z`` up to
-    ``front_stop`` (the retaining lip, WITHIN the front wall -- it adds nothing
-    to ``outer_depth``), then a one-``pitch_z``-tall mouth is cut through the
-    front wall in the Z band ``front_stop .. front_stop + pitch_z`` so exactly
-    one can rolls out while the lip holds the column back. Both the lip and the
-    mouth are referenced to ``bottom_z``, so the feature is identical whether or
-    not the Gridfinity base is on. On non-last segments nothing is cut.
-    """
-
-    def apply(
-        self,
-        model: cq.Workplane,
-        config: CanDispenserConfig,
-        segment: SegmentSpec,
-    ) -> cq.Workplane:
-        if not segment.is_last:
-            return model
-        # The mouth opening in the front wall: as wide as the lane (X), cutting
-        # through the +Y wall (Y), one pitch tall (Z) above the retaining lip.
-        z0 = config.bottom_z + config.front_stop
-        mouth = (
+        length = segment.length
+        shell = (
             cq.Workplane("XY")
             .box(
-                config.lane_width,
-                2 * config.wall + 2.0,  # span the +Y wall with over-cut
-                config.pitch_z,
-                centered=(True, True, False),
+                length,
+                config.outer_width,
+                config.outer_height,
+                centered=(False, True, False),
             )
-            # Place it against the +Y (front) wall, spanning from the lane out
-            # through the outer face.
-            .translate(
-                (0.0, config.outer_depth / 2.0, z0)
-            )
+            .translate((0.0, 0.0, config.bottom_z))
         )
-        return model.cut(mouth)
+        # Round the four outer X-running corners (never grows the footprint).
+        r = min(config.outer_width, config.outer_height) / 2.0
+        corner = min(config.wall, r - 1e-6)
+        if corner > 0:
+            shell = shell.edges("|X").fillet(corner)
+        # Cut the rolling channel. Its top sits at outer_height - top_rail; its
+        # base at the lane floor top (above the floor slab). The SlopedFloor
+        # feature fills the solid wedge below, so the channel here is the upper
+        # rolling envelope spanning the whole length with open seam faces.
+        channel_mid_z = (
+            config.bottom_z + config.outer_height - config.top_rail
+            - config.lane_bore / 2.0
+        )
+        channel = _lane_channel(config, length).translate(
+            (length / 2.0, 0.0, channel_mid_z)
+        )
+        return shell.cut(channel)
 
 
-class TopLoadFeature(DispenserFeature):
-    """On ``is_first`` only: relieve the top load throat.
+class SlopedFloorFeature(DispenserFeature):
+    """The solid, watertight sloped floor -- the no-pattern rolling surface.
 
-    Opens the top throat with a small chamfer-style relief so cans drop into the
-    uppermost segment without catching on the top edge of the lane. On non-first
-    segments the top is the plain open lane (continuous with the segment above).
-    The relief is a shallow widening of the lane mouth at the very top face; it
-    consumes no feed pitch (the open top is already countable capacity).
+    Fills the solid below the rolling channel with a floor whose TOP surface
+    starts at ``segment.floor_base_z`` (plus the floor slab datum) at the
+    segment's local front (``x = 0``) and rises to
+    ``segment.floor_base_z + slope_rise_x`` at its local back
+    (``x = seg_length``). Because each segment's ``floor_base_z`` is offset by
+    the per-segment rise, the assembled floor is one continuous ramp (no
+    sawtooth -- design Finding 2). The ``lane_bore`` clearance is measured
+    vertically (Z), so the channel stays ``lane_bore`` tall everywhere.
+
+    Implemented as a UNION of a solid ramp wedge into the channel void: the
+    floor top surface is a plane tilted about Y, filling everything below it
+    inside the lane footprint. The slab is solid (carries no pattern).
     """
 
     def apply(
@@ -1252,43 +1241,229 @@ class TopLoadFeature(DispenserFeature):
         config: CanDispenserConfig,
         segment: SegmentSpec,
     ) -> cq.Workplane:
-        if not segment.is_first:
-            return model
-        top_z = config.bottom_z + segment.length
-        relief_h = min(config.wall, config.pitch_z / 2.0)
-        if relief_h <= 0:
-            return model
-        # A short lead-in that widens the lane toward the top face by ~wall per
-        # side, lofted from the lane cavity size up to a wider mouth, so a can
-        # funnels in. Cut from the top down by relief_h.
-        bore = config.lane_bore
-        width = config.lane_width
-        throat = (
-            cq.Workplane("XY")
-            .rect(width, bore)
-            .workplane(offset=relief_h)
-            .rect(width + 2 * config.wall, bore + 2 * config.wall)
-            .loft(combine=True)
-            .translate((0, 0, top_z - relief_h))
+        length = segment.length
+        rise = config.slope_rise_x
+        # The floor-top elevation (above bottom_z) at the segment's local front.
+        # The channel base sits at this height at x=0 and rises to +rise at the
+        # back, keeping a lane_bore-tall vertical envelope under the top rail.
+        front_top = (
+            config.bottom_z + config.outer_height - config.top_rail
+            - config.lane_bore
         )
-        return model.cut(throat)
+        # A prism whose cross-section (in the X-Z plane) is the solid region
+        # BELOW the sloped floor-top line, spanning the lane width in Y.
+        base_z = config.bottom_z - 1.0  # 1 mm below the shell bottom (over-fill)
+        pts = [
+            (0.0, base_z),
+            (length, base_z),
+            (length, front_top + rise),
+            (0.0, front_top),
+        ]
+        wedge = (
+            cq.Workplane("XZ")
+            .polyline(pts)
+            .close()
+            .extrude(config.lane_width)
+            # extrude is in -Y from the XZ plane; recenter across the lane.
+            .translate((0.0, config.lane_width / 2.0, 0.0))
+        )
+        return model.union(wedge)
+
+
+class FrontLipFeature(DispenserFeature):
+    """On ``is_front`` only: the front retaining lip across the lane width.
+
+    A solid, un-cut portion of the front wall (at the segment's local
+    ``x = 0`` face) rising ``front_lip_z`` from the floor front edge, spanning
+    the lane width in Y, with the front face open above it (the grab/dispense
+    opening). The lip catches the lead can without trapping it (its height is
+    capped at the can radius -- see ``front_lip_z``). Its roll-axis footprint is
+    one ``wall`` (``front_lip_base_x``). On non-front segments the seam face is
+    open lane.
+    """
+
+    def apply(
+        self,
+        model: cq.Workplane,
+        config: CanDispenserConfig,
+        segment: SegmentSpec,
+    ) -> cq.Workplane:
+        if not segment.is_front:
+            return model
+        front_floor_top = (
+            config.bottom_z + config.outer_height - config.top_rail
+            - config.lane_bore
+        )
+        lip = (
+            cq.Workplane("XY")
+            .box(
+                config.front_lip_base_x,
+                config.lane_width,
+                config.front_lip_z,
+                centered=(False, True, False),
+            )
+            .translate((0.0, 0.0, front_floor_top))
+        )
+        return model.union(lip)
+
+
+class BackStopFeature(DispenserFeature):
+    """On ``is_back`` only: the full-height solid back wall.
+
+    A solid end wall rising the full ``outer_height`` at the segment's local
+    back face (``x = seg_length``), spanning the lane width, closing the back so
+    cans don't roll out while you load from the front. On non-back segments the
+    seam face is open lane so the channel is continuous across the joint.
+    """
+
+    def apply(
+        self,
+        model: cq.Workplane,
+        config: CanDispenserConfig,
+        segment: SegmentSpec,
+    ) -> cq.Workplane:
+        if not segment.is_back:
+            return model
+        stop = (
+            cq.Workplane("XY")
+            .box(
+                config.wall,
+                config.lane_width,
+                config.outer_height,
+                centered=(False, True, False),
+            )
+            .translate((segment.length - config.wall, 0.0, config.bottom_z))
+        )
+        return model.union(stop)
+
+
+class SidePatternFeature(DispenserFeature):
+    """Cut the hex / slots pattern into the two long side walls.
+
+    Removes material only from the interior FIELD of each side wall (the two
+    long ``+Y`` / ``-Y`` walls, running along X), keeping a ``PATTERN_WALL``
+    solid border frame (top rail, bottom rail, both X edges) and the structural
+    corners/rails intact. Cells are ``PATTERN_CELL``. Self-skips entirely when
+    ``side_pattern == "solid"`` (no cut).
+    """
+
+    def apply(
+        self,
+        model: cq.Workplane,
+        config: CanDispenserConfig,
+        segment: SegmentSpec,
+    ) -> cq.Workplane:
+        if config.side_pattern == "solid":
+            return model
+        length = segment.length
+        # Interior field, inset PATTERN_WALL from every edge of the side wall.
+        field_x0 = PATTERN_WALL
+        field_x1 = length - PATTERN_WALL
+        field_z0 = config.bottom_z + PATTERN_WALL
+        field_z1 = config.bottom_z + config.outer_height - PATTERN_WALL
+        if field_x1 - field_x0 <= 0 or field_z1 - field_z0 <= 0:
+            return model
+        # Cut depth punches both side walls (over-cut beyond the full width).
+        y_depth = config.outer_width + 2.0
+        tools = self._pattern_tools(
+            config, field_x0, field_x1, field_z0, field_z1, y_depth
+        )
+        for tool in tools:
+            model = model.cut(tool)
+        return model
+
+    def _pattern_tools(
+        self,
+        config: CanDispenserConfig,
+        x0: float,
+        x1: float,
+        z0: float,
+        z1: float,
+        y_depth: float,
+    ) -> "List[cq.Workplane]":
+        if config.side_pattern == "slots":
+            return self._slot_tools(x0, x1, z0, z1, y_depth)
+        return self._hex_tools(x0, x1, z0, z1, y_depth)
+
+    @staticmethod
+    def _slot_tools(
+        x0: float, x1: float, z0: float, z1: float, y_depth: float
+    ) -> "List[cq.Workplane]":
+        """Vertical rounded-rect slots, ``PATTERN_CELL`` wide on a
+        ``PATTERN_CELL + PATTERN_WALL`` step, full interior height."""
+        tools: "List[cq.Workplane]" = []
+        step = PATTERN_CELL + PATTERN_WALL
+        slot_h = z1 - z0
+        x = x0 + PATTERN_CELL / 2.0
+        while x + PATTERN_CELL / 2.0 <= x1:
+            slot = (
+                cq.Workplane("XZ")
+                .rect(PATTERN_CELL, slot_h)
+                .extrude(y_depth)
+                .translate(
+                    (x, -y_depth / 2.0, z0 + slot_h / 2.0)
+                )
+            )
+            r = min(PATTERN_CELL, slot_h) / 2.0
+            if r > 0:
+                slot = slot.edges("|Y").fillet(min(r - 1e-6, PATTERN_CELL / 2.0))
+            tools.append(slot)
+            x += step
+        return tools
+
+    @staticmethod
+    def _hex_tools(
+        x0: float, x1: float, z0: float, z1: float, y_depth: float
+    ) -> "List[cq.Workplane]":
+        """A honeycomb of hexagonal holes tiling the interior field, offset row
+        to row, each ``PATTERN_CELL`` flat-to-flat with a ``PATTERN_WALL`` web."""
+        tools: "List[cq.Workplane]" = []
+        flat = PATTERN_CELL                     # flat-to-flat
+        circ = flat / math.cos(math.radians(30))  # circumradius diameter basis
+        col_step = flat + PATTERN_WALL
+        row_step = (circ * 0.75) + PATTERN_WALL * 0.75
+        r = circ / 2.0
+        row = 0
+        z = z0 + r
+        while z + r <= z1:
+            x_off = (col_step / 2.0) if (row % 2) else 0.0
+            x = x0 + r + x_off
+            while x + flat / 2.0 <= x1:
+                hexa = (
+                    cq.Workplane("XZ")
+                    .polygon(6, circ)
+                    .extrude(y_depth)
+                    .translate((x, -y_depth / 2.0, z))
+                )
+                tools.append(hexa)
+                x += col_step
+            row += 1
+            z += row_step
+        return tools
 
 
 class SegmentJointFeature(DispenserFeature):
-    """The integrated dovetail-slide + snap-detent segment joint.
+    """The integrated dovetail-slide + snap-detent segment joint on the X seam.
 
     Reuses the dovetail trapezoid math via :func:`dovetail_profile` (the
-    vocabulary is shared; the placement along Z is NEW). On the ``male_top``
-    face it UNIONS a male rail projecting ``+connector.depth`` above the top; on
-    the ``female_bottom`` face it CUTS a female socket biting ``connector.depth``
-    into the bottom. A hemispherical snap-detent bump (on the male rail) and a
-    matching dimple (in the female socket), sized by ``detent_dia`` /
-    ``detent_depth``, click at full insertion. Self-skips entirely when
-    ``joint.style == "clip"`` (the fallback builds no integrated joint).
+    vocabulary is shared; the placement along X is the only new part -- the
+    helper already applies the reach sign and the per-side clearance shrink, so
+    this only maps ``(u, v)`` onto the X seam face). On the ``male_pos`` face
+    (the ``+X`` / back seam) it UNIONS a male rail projecting
+    ``+connector.depth`` out of the face; on the ``female_neg`` face (the
+    ``-X`` / front seam) it CUTS a female socket biting ``connector.depth`` in.
+    A hemispherical snap-detent bump (on the male rail) and a matching dimple
+    (in the female socket), sized by ``detent_dia`` / ``detent_depth``, click at
+    full insertion.
 
-    The dovetail is cut into / grown from a molded ``cap``-thick end-cap boss
-    region at the mating face, never the thin lane wall, so the socket never
-    bites through into the lane bore (guarded in ``CanJointConfig``).
+    Self-skips entirely when ``joint.style == "clip"`` and when BOTH
+    ``male_pos`` and ``female_neg`` are false, so a single segment gets NO
+    dovetail. The rail/socket sits in a molded ``cap``-thick boss region at the
+    mating face, never the thin lane wall (guarded in ``CanJointConfig``).
+
+    The trapezoid ``(u, v)`` maps to ``(Y, X)``: ``u`` along the seam (Y, the
+    lane width) and ``v`` the reach along X, placed at the seam face elevation
+    (channel mid-Z) so the rail crosses the open seam.
     """
 
     def apply(
@@ -1299,34 +1474,47 @@ class SegmentJointFeature(DispenserFeature):
     ) -> cq.Workplane:
         if config.joint.style == "clip":
             return model
+        if not segment.male_pos and not segment.female_neg:
+            return model
         connector = config.joint.connector
-        top_z = config.bottom_z + segment.length
-        if segment.male_top:
-            model = model.union(self._male_rail(config, connector, top_z))
-        if segment.female_bottom:
-            model = model.cut(self._female_socket(config, connector))
+        length = segment.length
+        # The seam-face rail rides at the rolling-channel mid elevation.
+        seam_z = (
+            config.bottom_z + config.outer_height - config.top_rail
+            - config.lane_bore / 2.0
+        )
+        if segment.male_pos:
+            model = model.union(
+                self._male_rail(config, connector, length, seam_z)
+            )
+        if segment.female_neg:
+            model = model.cut(
+                self._female_socket(config, connector, seam_z)
+            )
         return model
 
     @staticmethod
     def _rail_prism(
-        connector: ConnectorConfig, male: bool, z_base: float
+        connector: ConnectorConfig, male: bool, x_face: float, seam_z: float
     ) -> cq.Workplane:
-        """Map the dovetail trapezoid onto the X (u) axis and extrude along +Z.
+        """Map the dovetail trapezoid ``(u, v)`` onto ``(Y, X)`` and build the
+        prism at the seam face.
 
-        ``v`` (the reach) is folded into the dovetail width across Y: the
-        trapezoid is laid in the XY plane (u -> X, v -> Y) and extruded
-        ``connector.depth`` tall along Z, so the rail/socket is a dovetail prism
-        standing on the mating face. A male rail sits ABOVE ``z_base``; a female
-        socket is positioned by the caller.
+        ``u`` (along the seam) -> Y; ``v`` (the reach, already signed +depth
+        male / -depth female by the helper) -> X. The trapezoid is laid in the
+        XY plane as ``(v + x_face, u)`` then extruded ``cap`` tall along Z and
+        centered on ``seam_z`` so it crosses the open rolling channel. A male
+        rail reaches into ``+X`` past ``x_face``; a female socket reaches into
+        ``-X`` (both via the helper's sign).
         """
         pts = dovetail_profile(connector, male)
-        world_pts = [(u, v) for u, v in pts]
+        world_pts = [(v + x_face, u) for u, v in pts]
         return (
             cq.Workplane("XY")
             .polyline(world_pts)
             .close()
-            .extrude(connector.depth)
-            .translate((0, 0, z_base))
+            .extrude(connector.width)  # rail height along Z (ample seam land)
+            .translate((0.0, 0.0, seam_z - connector.width / 2.0))
         )
 
     @classmethod
@@ -1334,30 +1522,26 @@ class SegmentJointFeature(DispenserFeature):
         cls,
         config: CanDispenserConfig,
         connector: ConnectorConfig,
-        top_z: float,
+        length: float,
+        seam_z: float,
     ) -> cq.Workplane:
-        rail = cls._rail_prism(connector, male=True, z_base=top_z)
-        # Snap detent: a rounded dome bump standing ``detent_depth`` proud of
-        # the rail top. A truncated-cone (frustum) dome is used rather than a
-        # sphere cap -- a spherical cap meets the flat rail top in a coincident
-        # tangent circle that tessellates non-watertight, whereas the frustum's
-        # base ring sits flush and welds cleanly.
-        rail_top = top_z + connector.depth
-        bump = cls._detent_dome(config)
-        return rail.union(bump.translate((0.0, 0.0, rail_top)))
+        # The +X (back) seam face is at the segment's local back, x = length.
+        rail = cls._rail_prism(connector, True, length, seam_z)
+        # Snap detent bump standing ``detent_depth`` proud of the rail tip (the
+        # +X reach end). A frustum dome welds cleanly (its base ring sits flush,
+        # unlike a tangent spherical cap).
+        tip_x = length + connector.depth
+        bump = cls._detent_dome(config).translate((tip_x, 0.0, seam_z))
+        return rail.union(bump)
 
     @staticmethod
     def _detent_dome(config: CanDispenserConfig) -> cq.Workplane:
-        """A ``detent_depth``-tall rounded dome of base diameter ``detent_dia``.
-
-        A frustum (base radius ``detent_dia/2`` tapering to half that at the
-        top) built on z=0; the caller places it on the mating face. Used both as
-        the male bump (unioned) and the female dimple (cut) so they are
-        complementary by construction.
-        """
+        """A ``detent_depth``-tall frustum dome of base diameter ``detent_dia``,
+        pointing in ``+X`` (base ring in the Y-Z plane). Used as both the male
+        bump (unioned) and the female dimple (cut) so they are complementary."""
         r = config.joint.detent_dia / 2.0
         return (
-            cq.Workplane("XY")
+            cq.Workplane("YZ")
             .circle(r)
             .workplane(offset=config.joint.detent_depth)
             .circle(r * 0.5)
@@ -1366,23 +1550,23 @@ class SegmentJointFeature(DispenserFeature):
 
     @classmethod
     def _female_socket(
-        cls, config: CanDispenserConfig, connector: ConnectorConfig
+        cls,
+        config: CanDispenserConfig,
+        connector: ConnectorConfig,
+        seam_z: float,
     ) -> cq.Workplane:
-        # The female socket bites DOWN into the bottom cap from bottom_z. Build
-        # the socket prism from z=bottom_z up by connector.depth, plus a dimple.
-        base = config.bottom_z
-        socket = cls._rail_prism(connector, male=False, z_base=base)
-        # dovetail_profile(female) reaches -depth, so the prism spans
-        # [base-depth, base]; shift it so it sits in [base, base+depth] biting
-        # upward into the segment bottom.
-        socket = socket.translate((0.0, 0.0, connector.depth))
-        # Matching dimple: the SAME dome, cut ``detent_depth`` into the socket's
-        # inner end so the male bump clicks home. Built downward from the socket
-        # top face (mirror the dome through XY, then raise it so its base ring
-        # sits on the socket top and it bites ``detent_depth`` upward).
-        socket_top = base + connector.depth
-        dimple = cls._detent_dome(config).mirror(mirrorPlane="XY").translate(
-            (0.0, 0.0, socket_top)
+        # The -X (front) seam face is at the segment's local front, x = 0. The
+        # helper reaches -depth, so the prism bites into +? -- build it at
+        # x_face = 0 and the female reach (-depth) lands it in [-depth, 0];
+        # shift +depth so it bites [0, depth] into the segment body.
+        socket = cls._rail_prism(connector, False, 0.0, seam_z)
+        socket = socket.translate((connector.depth, 0.0, 0.0))
+        # Matching dimple: the SAME dome, mirrored to point -X, placed at the
+        # socket's inner end (x = depth) so the male bump clicks home.
+        dimple = (
+            cls._detent_dome(config)
+            .mirror(mirrorPlane="YZ")
+            .translate((connector.depth, 0.0, seam_z))
         )
         return socket.union(dimple)
 
@@ -1390,11 +1574,14 @@ class SegmentJointFeature(DispenserFeature):
 class StackInterfaceFeature(DispenserFeature):
     """Vertical stacking interface so one whole dispenser seats on another.
 
-    A shallow registration foot on the bottom of the FIRST segment (measured off
-    ``bottom_z``, into ``z < bottom_z``) and a matching recess on the top of the
-    LAST segment, as footprint lugs independent of the Gridfinity base. Keying
-    the bottom registration off ``bottom_z`` keeps it identical whether or not
-    ``--gridfinity-base`` is on. Self-skips when ``stack`` is off.
+    A shallow registration lip around the TOP perimeter (at
+    ``segment.floor_base_z + outer_height``) and a matching recess around the
+    BOTTOM perimeter (at ``segment.floor_base_z + bottom_z``). Both datums carry
+    the per-segment ``floor_base_z`` offset (design Finding 4) so that, between
+    two shelves built with the SAME ``seg_length``, the top of unit A segment
+    ``k`` and the bottom of unit B segment ``k`` share the same ``floor_base_z``
+    and register. Stacking is only defined between shelves of the same total
+    length / ``seg_length``. Self-skips when ``stack`` is off.
     """
 
     LUG = 3.0      # registration lug depth/height, mm
@@ -1408,50 +1595,48 @@ class StackInterfaceFeature(DispenserFeature):
     ) -> cq.Workplane:
         if not config.stack:
             return model
-        lug_w = max(config.outer_width - 2 * self.INSET, 1.0)
-        lug_d = max(config.outer_depth - 2 * self.INSET, 1.0)
+        length = segment.length
+        lug_x = max(length - 2 * self.INSET, 1.0)
+        lug_y = max(config.outer_width - 2 * self.INSET, 1.0)
         lug_h = min(self.LUG, config.wall)
-        if segment.is_first:
-            # A registration foot protruding BELOW bottom_z (into z<0).
-            foot = (
-                cq.Workplane("XY")
-                .box(lug_w, lug_d, lug_h, centered=(True, True, False))
-                .translate((0.0, 0.0, config.bottom_z - lug_h))
+        top_z = segment.floor_base_z + config.bottom_z + config.outer_height
+        bottom_z = segment.floor_base_z + config.bottom_z
+        # Registration lip proud of the top face (helps the recess above seat).
+        lip = (
+            cq.Workplane("XY")
+            .box(lug_x, lug_y, lug_h, centered=(False, True, False))
+            .translate((self.INSET, 0.0, top_z))
+        )
+        model = model.union(lip)
+        # Matching recess cut into the bottom face so the lip below seats.
+        recess = (
+            cq.Workplane("XY")
+            .box(
+                lug_x + 2 * config.clearance,
+                lug_y + 2 * config.clearance,
+                lug_h + 1.0,
+                centered=(False, True, False),
             )
-            # Keep the lane open: subtract the lane cavity footprint.
-            foot = foot.cut(
-                _lane_cavity(config, lug_h + 2.0).translate(
-                    (0.0, 0.0, config.bottom_z - lug_h - 1.0)
-                )
-            )
-            model = model.union(foot)
-        if segment.is_last:
-            # A matching recess cut into the top face so the foot above seats.
-            top_z = config.bottom_z + segment.length
-            recess = (
-                cq.Workplane("XY")
-                .box(
-                    lug_w + 2 * config.clearance,
-                    lug_d + 2 * config.clearance,
-                    lug_h + 1.0,
-                    centered=(True, True, False),
-                )
-                .translate((0.0, 0.0, top_z - lug_h))
-            )
-            model = model.cut(recess)
-        return model
+            .translate((self.INSET - config.clearance, 0.0, bottom_z - lug_h))
+        )
+        return model.cut(recess)
 
 
 class GridfinityBaseFeature(DispenserFeature):
-    """Optional Gridfinity foot base on ``is_first`` only.
+    """Optional Gridfinity foot base on ``is_front`` (first) segment only.
 
-    When ``gridfinity_base`` is on, delegate to the existing
-    :class:`BinFootFeature` driven by ``config.base_bin`` and UNION the foot into
-    ``z < bottom_z`` beneath the pinned bottom datum: the shell is NOT
-    translated. Self-skips when off (the default), leaving the plain flat bottom
-    cap on ``bottom_z``. The foot lattice is origin-centered (like the shell), so
-    no XY re-centering is needed.
+    The sloped floor underside is NOT flat, but a Gridfinity foot needs a flat
+    datum. The resolution: build a flat PAD whose bottom face is flat on
+    ``z = 0`` and whose top face follows the sloped floor underside (filling the
+    slope wedge), then run :class:`BinFootFeature` on ``config.base_bin``,
+    MIRROR the foot about XY (``z -> -z``, Z only -- no X/Y swap) and translate
+    it by ``(0, 0, bottom_z + base_overlap)`` so it protrudes downward into
+    ``z < 0`` under the pad, and UNION it into the pad. Self-skips when off (the
+    default), leaving the plain sloped floor. The foot lattice is origin-centered
+    by ``_bin_cell_centers``; the pad is likewise centered in Y.
     """
+
+    PAD = 2.0  # flat pad thickness below the lowest floor underside, mm
 
     def apply(
         self,
@@ -1459,49 +1644,78 @@ class GridfinityBaseFeature(DispenserFeature):
         config: CanDispenserConfig,
         segment: SegmentSpec,
     ) -> cq.Workplane:
-        if not config.gridfinity_base or not segment.is_first:
+        if not config.gridfinity_base or not segment.is_front:
             return model
-        bin_cfg = config.base_bin
-        # BinFootFeature lofts a foot from z=0 up by profile.total_height at each
-        # pitch-lattice cell; flip it below bottom_z so the foot's body sits in
-        # z<0 with its top mating the shell bottom cap.
-        foot_model = BinFootFeature().apply(cq.Workplane("XY"), bin_cfg)
-        total_h = bin_cfg.profile.total_height
-        # Mirror the foot through z=0 (so it grows downward) and lower it so its
-        # top (buried base_overlap) mates the shell bottom cap at bottom_z.
-        foot = foot_model.mirror(mirrorPlane="XY").translate(
-            (0.0, 0.0, config.bottom_z + bin_cfg.base_overlap)
+        length = segment.length
+        rise = config.slope_rise_x
+        # The floor underside is the shell bottom at bottom_z along the front and
+        # tilts up by ``rise`` toward the back. Build a pad from a flat z=0
+        # bottom up to that sloped underside: a prism in the X-Z plane.
+        base_z = config.bottom_z
+        pts = [
+            (0.0, base_z - self.PAD),
+            (length, base_z - self.PAD),
+            (length, base_z + rise),
+            (0.0, base_z),
+        ]
+        pad = (
+            cq.Workplane("XZ")
+            .polyline(pts)
+            .close()
+            .extrude(config.outer_width)
+            .translate((0.0, config.outer_width / 2.0, 0.0))
         )
-        return model.union(foot)
+        bin_cfg = config.base_bin
+        # BinFootFeature lofts a foot in +Z at each pitch-lattice cell; mirror it
+        # about XY (Z only) so it grows downward, then bury its top base_overlap
+        # into the pad bottom at z=0 so the foot body sits in z<0.
+        foot_model = BinFootFeature().apply(cq.Workplane("XY"), bin_cfg)
+        foot = foot_model.mirror(mirrorPlane="XY").translate(
+            (length / 2.0, 0.0, config.bottom_z - self.PAD + bin_cfg.base_overlap)
+        )
+        pad = pad.union(foot)
+        return model.union(pad)
 
 
 class BridgeClipFeature:
-    """Standalone bridge clip solid (clip lock-style only).
+    """Standalone bridge clip solid (clip lock-style only) -- X-frame.
 
     NOT a :class:`DispenserFeature` applied to a segment -- a separate clip
     solid the generator exports once as its own file when ``joint.style ==
-    "clip"``. A simple flat bar re-dimensioned to the shell: as wide as the lane
-    (X), a few mm thick (Y), spanning a couple of pitches (Z), with a lip on
-    each end that hooks the seam. Replaces the integrated joint (which
-    self-skips in clip mode).
+    "clip"`` and the shelf is actually split. A flat external strap that bridges
+    one X-seam lying against the shell, dimensioned to the X-frame (design
+    Finding 2):
+
+        width (Y)  = lane_width                 # spans the lane across Y
+        thick (Z)  = max(wall * 2.0, 4.0)
+        span  (X)  = 2 * pitch_x                # straddles the seam, one pitch
+                                                 # each side
+
+    with two hooking lips, one at each X end, projecting in ``+Z`` to grab the
+    seam. It registers flat against the outer underside of two adjacent
+    segments, located on the seam at its X midpoint. Replaces the integrated
+    joint (which self-skips in clip mode).
     """
 
     @staticmethod
     def build(config: CanDispenserConfig) -> cq.Workplane:
-        width = config.lane_width
-        thick = max(config.wall * 2.0, 4.0)
-        span = config.pitch_z
+        width = config.lane_width          # Y
+        thick = max(config.wall * 2.0, 4.0)  # Z
+        span = 2 * config.pitch_x          # X
         bar = cq.Workplane("XY").box(
-            width, thick, span, centered=(True, True, False)
+            span, width, thick, centered=(True, True, False)
         )
-        # Two hooking lips, one at each Z end, projecting in +Y.
-        lip_h = min(config.wall * 1.5, span / 3.0)
+        # Two hooking lips, one at each X end, projecting in +Z.
+        lip_span_x = min(config.wall * 1.5, span / 3.0)
+        lip_h = max(config.wall * 1.5, thick)
         lip = cq.Workplane("XY").box(
-            width, thick + config.wall, lip_h, centered=(True, True, False)
+            lip_span_x, width, lip_h, centered=(True, True, False)
         )
-        bar = bar.union(lip.translate((0.0, config.wall / 2.0, 0.0)))
         bar = bar.union(
-            lip.translate((0.0, config.wall / 2.0, span - lip_h))
+            lip.translate((-span / 2.0 + lip_span_x / 2.0, 0.0, thick))
+        )
+        bar = bar.union(
+            lip.translate((span / 2.0 - lip_span_x / 2.0, 0.0, thick))
         )
         return bar
 
@@ -1521,8 +1735,10 @@ class CanDispenser:
         # StackInterfaceFeature / GridfinityBaseFeature self-skip when disabled.
         self.features = features or [
             LaneShellFeature(),
-            TopLoadFeature(),
-            FrontDispenseFeature(),
+            SlopedFloorFeature(),
+            FrontLipFeature(),
+            BackStopFeature(),
+            SidePatternFeature(),
             SegmentJointFeature(),
             StackInterfaceFeature(),
             GridfinityBaseFeature(),

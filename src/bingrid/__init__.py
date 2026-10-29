@@ -22,6 +22,7 @@ from .config import (
     TaperConfig,
 )
 from .geometry import (
+    BackStopFeature,
     BinBodyFeature,
     BinFeature,
     BinFootFeature,
@@ -30,7 +31,7 @@ from .geometry import (
     CellOpeningFeature,
     ConnectorFeature,
     DispenserFeature,
-    FrontDispenseFeature,
+    FrontLipFeature,
     GridfinityBaseFeature,
     GridfinityBin,
     GridfinityPlate,
@@ -41,9 +42,10 @@ from .geometry import (
     PocketGridFeature,
     SegmentJointFeature,
     SegmentSpec,
+    SidePatternFeature,
+    SlopedFloorFeature,
     StackInterfaceFeature,
     StackingLipFeature,
-    TopLoadFeature,
     dovetail_profile,
 )
 from .exporter import ModelExporter
@@ -75,8 +77,10 @@ __all__ = [
     "SegmentSpec",
     "DispenserFeature",
     "LaneShellFeature",
-    "FrontDispenseFeature",
-    "TopLoadFeature",
+    "SlopedFloorFeature",
+    "FrontLipFeature",
+    "BackStopFeature",
+    "SidePatternFeature",
     "SegmentJointFeature",
     "StackInterfaceFeature",
     "GridfinityBaseFeature",

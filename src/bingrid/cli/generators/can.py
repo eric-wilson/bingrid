@@ -14,6 +14,7 @@ clip under ``--lock-style clip``).
 """
 from __future__ import annotations
 
+import math
 from argparse import Namespace
 from pathlib import Path
 
@@ -209,24 +210,29 @@ def precheck(args: Namespace) -> "str | None":
 
 
 def make_segments(config: CanDispenserConfig) -> "list[SegmentSpec]":
-    """Pure helper: the ordered per-segment :class:`SegmentSpec` list.
+    """Pure helper: the ordered per-segment :class:`SegmentSpec` list (X-frame).
 
-    ``len == config.segment_count``. A column runs male-up except the topmost
-    segment and female-down except the bottom segment, so interior seams mate a
-    male rail (below) into a female socket (above):
+    ``len == config.segment_count``. Segments run front (``x = 0``, low) to back
+    (high). Interior seams mate a male rail on the ``+X``/back face of one
+    segment into a female socket on the ``-X``/front face of the next:
 
-        * ``is_first`` is the TOP segment (index 0) -- carries the load throat;
-        * ``is_last`` is the BOTTOM segment (highest index) -- carries the
-          dispense mouth;
-        * ``male_top`` is set on every segment that has another segment ABOVE it
-          (index < count-1);
-        * ``female_bottom`` is set on every segment that has another segment
-          BELOW it (index > 0).
+        * ``is_front`` is the FRONT segment (index 0) -- carries the front lip;
+        * ``is_back`` is the BACK segment (highest index) -- carries the back
+          stop;
+        * ``male_pos`` is set on every segment that has another segment BEHIND
+          it (index < count-1), on its ``+X`` face;
+        * ``female_neg`` is set on every segment that has another segment in
+          FRONT of it (index > 0), on its ``-X`` face;
+        * ``floor_base_z`` is the continuous-ramp offset
+          ``index * seg_length * tan(radians(slope_deg))`` so the assembled
+          floor is one unbroken ramp (design Finding 2).
 
-    A single segment carries both the throat and mouth and no joint faces.
+    A single segment carries both the front lip and the back stop and NO joint
+    faces (``male_pos`` and ``female_neg`` both False -> no dovetail).
     """
     n = config.segment_count
     seg_len = config.seg_length
+    rise = seg_len * math.tan(math.radians(config.slope_deg))
     segments = []
     for i in range(n):
         segments.append(
@@ -234,10 +240,11 @@ def make_segments(config: CanDispenserConfig) -> "list[SegmentSpec]":
                 index=i,
                 count=n,
                 length=seg_len,
-                is_first=(i == 0),
-                is_last=(i == n - 1),
-                male_top=(i < n - 1),
-                female_bottom=(i > 0),
+                is_front=(i == 0),
+                is_back=(i == n - 1),
+                male_pos=(i < n - 1),
+                female_neg=(i > 0),
+                floor_base_z=i * rise,
             )
         )
     return segments

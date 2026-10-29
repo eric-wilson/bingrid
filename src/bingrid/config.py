@@ -1206,6 +1206,17 @@ class HolderConfig:
 
 MM_PER_INCH = 25.4
 
+# Front-lip height rule (see docs/features/can-storage.md "Front lip / stop").
+# ``front_lip_z = clamp(can_dia * LIP_FRACTION, LIP_MIN, can_dia * LIP_MAX_FRACTION)``.
+# LIP_FRACTION is a tuned comfort default (30 % of the can diameter), NOT a
+# geometric derivation; LIP_MIN keeps a small can's lip printable/functional;
+# LIP_MAX_FRACTION caps the lip at the can radius so it retains without trapping
+# (above the radius you could not lift the can out). Named so a reader can tell
+# them from arbitrary magic numbers.
+LIP_FRACTION = 0.30
+LIP_MIN = 6.0
+LIP_MAX_FRACTION = 0.5
+
 # One grammar, no ambiguity: an optional sign, a decimal number, optional
 # internal whitespace, then an OPTIONAL unit that is either ``in`` (any case) or
 # a literal double-quote. Anything else is rejected.
@@ -1330,11 +1341,11 @@ class CanJointConfig:
             )
 
     @property
-    def length_z(self) -> float:
-        """Feed-axis length the joint consumes at ONE segment-to-segment seam,
-        mm. Each mating face carries a ``cap``-thick molded boss; the dovetail
-        depth lives inside that boss and does not add to it. This is the
-        interior-segment joint reserve (one per interior seam end)."""
+    def length_x(self) -> float:
+        """Roll-axis (X) length the joint consumes at ONE segment-to-segment
+        seam, mm. Each mating face carries a ``cap``-thick molded boss; the
+        dovetail depth lives inside that boss and does not add to it. This is
+        the interior-segment joint reserve (one per interior seam end)."""
         return self.cap
 
 
@@ -1350,10 +1361,12 @@ class CanDispenserConfig:
     / ``count`` is the driver; the other is derived.
     """
 
-    can_dia: float                 # can diameter, mm (lane bore)
-    can_length: float              # can length, mm (lane width axis)
-    wall: float = 2.0              # shell wall thickness, mm
+    can_dia: float                 # can diameter, mm (roll pitch + vertical bore)
+    can_length: float              # can length, mm (lane-width axis, Y)
+    wall: float = 2.0              # shell / floor wall thickness, mm
     fit: str = "normal"            # snug / normal / loose -> lane + joint clearance
+    slope_deg: float = 5.0         # floor slope toward the front, degrees
+    side_pattern: str = "hex"      # "hex" / "slots" / "solid" side-wall cutout
     # exactly one driver is set by the generator; the other stays None:
     total_length_mm: "float | None" = None   # resolved mm (from parse_length_mm)
     count: "int | None" = None                # capacity target (cans)
@@ -1366,6 +1379,12 @@ class CanDispenserConfig:
         for name in ("can_dia", "can_length", "wall"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
+        # A gravity dispenser REQUIRES a positive slope so cans roll; a flat
+        # (0 deg) or near-vertical floor is out of scope -> open interval.
+        if not (0 < self.slope_deg < 30):
+            raise ValueError("slope_deg must be in the open range (0, 30)")
+        if self.side_pattern not in ("hex", "slots", "solid"):
+            raise ValueError("side_pattern must be 'hex', 'slots' or 'solid'")
         if self.fit not in FIT_PRESETS:
             raise ValueError("fit must be 'snug', 'normal' or 'loose'")
         # exactly one driver:
@@ -1379,16 +1398,22 @@ class CanDispenserConfig:
             raise ValueError("count must be at least 1")
         # The dovetail-depth-vs-cap guard lives on CanJointConfig; do NOT
         # re-check it here (self.joint validated itself first).
-        # the segment CROSS-SECTION must fit the bed (both cross-section axes
-        # land on bed-X / bed-Y), else an oversize can passes every length check
-        # yet yields an unprintable shell:
-        if (self.outer_width > self.plate.usable_x + 1e-9
-                or self.outer_depth > self.plate.usable_y + 1e-9):
+        # The lane-width cross-section (Y) must fit the bed, else an oversize
+        # can passes every length check yet yields an unprintable shell:
+        if self.outer_width > self.plate.usable_y + 1e-9:
             raise ValueError(
                 "dispenser cross-section does not fit the plate; reduce the can "
                 "size or enlarge the plate"
             )
-        # at least one segment must physically fit the plate (feed axis) AND
+        # SEPARATE height guard (the height folds in the slope rise, so a steep
+        # --slope-deg / long shelf -- not just a big can -- can trip it; name
+        # those causes):
+        if self.outer_height > self.plate.usable_min + 1e-9:
+            raise ValueError(
+                "dispenser too tall for the plate; reduce the can size, lower "
+                "--slope-deg, shorten the shelf, or enlarge the plate"
+            )
+        # at least one segment must physically fit the plate (roll axis) AND
         # hold a can:
         if self.cans_per_plate < 1:
             raise ValueError(
@@ -1397,16 +1422,16 @@ class CanDispenserConfig:
             )
         # every actual segment must hold at least one can after its per-segment
         # (interior) joint reserve -- else the build would emit an empty middle:
-        if self.seg_length <= self.joint_reserve_z + self.pitch_z:
+        if self.seg_length <= self.joint_reserve_x + self.pitch_x:
             raise ValueError(
                 "segment too short to hold a can after the joint reserve; "
                 "shorten the shelf or coarsen the plate"
             )
         # the resolved column must hold at least one can after the (once-per-
-        # column) end-cap reserve:
+        # column) end reserve:
         if self.capacity < 1:
             raise ValueError(
-                "total length too short to hold even one can after the end-cap "
+                "total length too short to hold even one can after the end "
                 "reserve; lengthen the shelf or reduce the can"
             )
 
@@ -1421,80 +1446,109 @@ class CanDispenserConfig:
 
     @property
     def lane_bore(self) -> float:
-        """Channel diameter the can rolls in, mm."""
+        """Channel diameter the can rolls in (vertical Z envelope), mm."""
         return self.can_dia + 2 * self.clearance
 
     @property
     def lane_width(self) -> float:
-        """Inner width (can-length axis, X), mm."""
+        """Lane width = can length + clearance (Y, one can across the lane)."""
         return self.can_length + 2 * self.clearance
 
     @property
     def outer_width(self) -> float:
-        """Shell X, mm."""
+        """Shell Y (lane-width bound, checked against plate.usable_y), mm."""
         return self.lane_width + 2 * self.wall
 
     @property
-    def outer_depth(self) -> float:
-        """Shell Y, mm (NO front_stop term -- the lip is within the wall)."""
-        return self.lane_bore + 2 * self.wall
+    def top_rail(self) -> float:
+        """Solid top rail / stack-lip land, mm (a named Z term, = wall)."""
+        return self.wall
 
     @property
-    def front_stop(self) -> float:
-        """Front retaining lip height (rises from ``bottom_z``), mm."""
-        return max(self.lane_bore * 0.25, 6.0)
+    def slope_rise_x(self) -> float:
+        """Per-segment Z gained front->back over one segment, mm:
+        ``seg_length * tan(radians(slope_deg))``. Folds the ramp into the
+        shell height so the vertical bore stays ``lane_bore`` tall everywhere."""
+        return self.seg_length * math.tan(math.radians(self.slope_deg))
 
     @property
-    def pitch_z(self) -> float:
-        """Feed-axis height one can occupies, mm."""
-        return self.lane_bore + self.clearance
+    def outer_height(self) -> float:
+        """Shell Z (bounded by plate.usable_min), mm = floor slab (wall) +
+        vertical can envelope (lane_bore) + top rail (wall) + the per-segment
+        slope rise. Slope-inclusive per design Finding 1; the stack lip sits ON
+        the top rail and adds no height."""
+        return self.wall + self.lane_bore + self.top_rail + self.slope_rise_x
+
+    @property
+    def front_lip_z(self) -> float:
+        """Front retaining lip height (Z), mm = clamp(can_dia * LIP_FRACTION,
+        LIP_MIN, can_dia * LIP_MAX_FRACTION). Capped at the can radius so the
+        lip retains the lead can without trapping it."""
+        return min(
+            max(self.can_dia * LIP_FRACTION, LIP_MIN),
+            self.can_dia * LIP_MAX_FRACTION,
+        )
+
+    @property
+    def front_lip_base_x(self) -> float:
+        """The lip's roll-axis footprint (X), mm. The lip is the solid un-cut
+        front wall, so the roll run it consumes is one wall thickness; its
+        retaining action is governed by its height (front_lip_z), not this."""
+        return self.wall
+
+    @property
+    def pitch_x(self) -> float:
+        """Roll-axis pitch (X), mm = can diameter + clearance (center-to-center
+        of adjacent cans rolling single file)."""
+        return self.can_dia + self.clearance
 
     @property
     def bottom_z(self) -> float:
-        """The part's bottom datum, pinned to 0.0 (shell bottom cap on z = 0)."""
+        """The part's bottom datum, pinned to 0.0 (front floor underside on
+        z = 0)."""
         return 0.0
 
     # --- reserve model -----------------------------------------------------
 
     @property
-    def column_reserve_z(self) -> float:
-        """Feed-axis length the whole COLUMN loses to end-cap structure --
-        counted ONCE = front_stop (bottom dispense retaining lip) + wall (bottom
-        cap thickness)."""
-        return self.front_stop + self.wall
+    def column_reserve_x(self) -> float:
+        """Roll run the whole COLUMN loses to end structure, counted ONCE =
+        front_lip_base_x (front lip footprint) + wall (back-stop wall) =
+        2 * wall. NO Z/height term -- this is a pure X quantity."""
+        return self.front_lip_base_x + self.wall
 
     @property
-    def joint_reserve_z(self) -> float:
-        """Feed-axis length ONE interior segment loses to the molded joint at
-        its ends, mm = joint.length_z on the dovetail branch, 0 for clip."""
-        return self.joint.length_z if self.joint.style == "dovetail" else 0.0
+    def joint_reserve_x(self) -> float:
+        """Roll run ONE interior seam end loses to the molded joint boss, mm =
+        joint.length_x on the dovetail branch, 0 for clip."""
+        return self.joint.length_x if self.joint.style == "dovetail" else 0.0
 
     # --- capacity / length coupling ---------------------------------------
 
     @property
     def total_length(self) -> float:
-        """Resolved overall feed-axis length, mm. total-length driver: the
-        parsed mm verbatim. count driver: column_reserve_z + count * pitch_z."""
+        """Resolved overall roll-axis length, mm. total-length driver: the
+        parsed mm verbatim. count driver: column_reserve_x + count * pitch_x."""
         if self.total_length_mm is not None:
             return self.total_length_mm
-        return self.column_reserve_z + self.count * self.pitch_z
+        return self.column_reserve_x + self.count * self.pitch_x
 
     @property
     def capacity(self) -> int:
         """Total cans the resolved COLUMN holds (floored at 0); the column
         reserve is subtracted ONCE, across the whole length."""
-        usable = self.total_length - self.column_reserve_z
+        usable = self.total_length - self.column_reserve_x
         if usable < 0:
             return 0
-        return int(usable / self.pitch_z + 1e-9)
+        return int(usable / self.pitch_x + 1e-9)
 
     # --- segmentation math -------------------------------------------------
 
     @property
     def usable_seg_len(self) -> float:
-        """Longest segment the plate allows along the feed axis, mm
-        (= plate.usable_min, conservative and orientation-independent)."""
-        return self.plate.usable_min
+        """Longest segment the plate allows along the roll axis, mm
+        (= plate.usable_x -- segmentation runs along bed X)."""
+        return self.plate.usable_x
 
     @property
     def segment_count(self) -> int:
@@ -1510,25 +1564,14 @@ class CanDispenserConfig:
     def cans_per_plate(self) -> int:
         """Feasibility floor: cans the longest single plate-sized segment could
         hold if it were the whole column, subtracting the column reserve once:
-        floor((usable_seg_len - column_reserve_z) / pitch_z), floored at 0."""
-        usable = self.usable_seg_len - self.column_reserve_z
+        floor((usable_seg_len - column_reserve_x) / pitch_x), floored at 0."""
+        usable = self.usable_seg_len - self.column_reserve_x
         if usable < 0:
             return 0
-        return int(usable / self.pitch_z + 1e-9)
-
-    @property
-    def cans_per_interior_segment(self) -> int:
-        """Reported, illustrative figure: cans a middle segment's own length
-        holds after only its joint reserve (no throat/mouth), floored at 0:
-        floor((seg_length - joint_reserve_z) / pitch_z). Diagnostics / future
-        use only -- NOT used to compute capacity."""
-        usable = self.seg_length - self.joint_reserve_z
-        if usable < 0:
-            return 0
-        return int(usable / self.pitch_z + 1e-9)
+        return int(usable / self.pitch_x + 1e-9)
 
     def cans_in_segment(self, index: int) -> int:
-        """Cans physically held by segment ``index`` (0-based). Defined to sum
+        """Cans nominally held by segment ``index`` (0-based). Defined to sum
         to ``capacity`` EXACTLY: distribute ``capacity`` cans across
         ``segment_count`` segments as evenly as the integer split allows.
         base, extra = divmod(capacity, segment_count); segment ``index`` holds
@@ -1541,13 +1584,16 @@ class CanDispenserConfig:
     @property
     def base_bin(self) -> "BinConfig":
         """Minimal BinConfig whose foot lattice sits under the dispenser bottom.
-        grid_x/grid_y round the footprint UP to whole 42 mm cells (>= 1 so a
+        The foot lattice is laid WITHOUT any X/Y transpose (the GridfinityBase
+        reconcile mirrors Z only), so grid_x follows the shell X footprint
+        (seg_length, roll) and grid_y follows the shell Y footprint
+        (outer_width, lane width); both round UP to whole 42 mm cells (>= 1 so a
         dispenser narrower than one cell still gets a single centered foot);
-        height_units = 1 (we only need the FOOT). stacking_lip (True) is inert
-        here -- only BinFootFeature runs on the base path."""
+        height_units = 1 (we only need the FOOT). Relies on the stock BinConfig
+        defaults for profile / foot_clearance / corner_radius / base_overlap."""
         return BinConfig(
-            grid_x=max(1, math.ceil(self.outer_width / 42.0)),
-            grid_y=max(1, math.ceil(self.outer_depth / 42.0)),
+            grid_x=max(1, math.ceil(self.seg_length / 42.0)),
+            grid_y=max(1, math.ceil(self.outer_width / 42.0)),
             height_units=1,
             pitch=42.0,
         )
