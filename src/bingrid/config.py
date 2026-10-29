@@ -6,6 +6,8 @@ invalid configuration can never reach the geometry builder.
 """
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -1196,3 +1198,356 @@ class HolderConfig:
     @property
     def total_height(self) -> float:
         return self.bin.total_height
+
+
+# ---------------------------------------------------------------------------
+# Can-storage dispenser configs (§B of docs/features/can-storage.md)
+# ---------------------------------------------------------------------------
+
+MM_PER_INCH = 25.4
+
+# One grammar, no ambiguity: an optional sign, a decimal number, optional
+# internal whitespace, then an OPTIONAL unit that is either ``in`` (any case) or
+# a literal double-quote. Anything else is rejected.
+_LENGTH_RE = re.compile(
+    r'^(?P<num>[+-]?\d+(?:\.\d+)?)\s*(?P<unit>in|")?$', re.IGNORECASE
+)
+
+
+def parse_length_mm(text: "str | float") -> float:
+    """Parse a length to mm. Bare number -> mm; inches ('in' / '"') -> x25.4.
+
+    ``bool`` is rejected up front (it subclasses ``int``) before the numeric
+    branch. BOTH input paths funnel through ONE positivity gate before
+    returning: a non-bool ``int``/``float`` is taken as mm verbatim
+    (``float(text)``); a ``str`` is matched by :data:`_LENGTH_RE` after
+    ``strip()``, with an ``in``/``"`` unit multiplying by 25.4 and no unit
+    meaning mm. The candidate is returned only when it is strictly positive, so
+    a numeric ``0`` / ``-5.0`` is rejected on the SAME check as the string forms
+    ``"0"`` / ``"-5in"``. Any string that does not match the grammar (``16mm``,
+    ``16 cm``, ``abc``, an empty string) also raises ``ValueError``.
+    """
+    if isinstance(text, bool):
+        raise ValueError(
+            "--total-length: cannot parse {!r} as a length (use mm like 406.4 "
+            'or inches like 16in / 16")'.format(text)
+        )
+    if isinstance(text, (int, float)):
+        candidate = float(text)
+    elif isinstance(text, str):
+        match = _LENGTH_RE.match(text.strip())
+        if match is None:
+            raise ValueError(
+                "--total-length: cannot parse {!r} as a length (use mm like "
+                '406.4 or inches like 16in / 16")'.format(text)
+            )
+        candidate = float(match.group("num"))
+        if match.group("unit") is not None:
+            candidate *= MM_PER_INCH
+    else:
+        raise ValueError(
+            "--total-length: cannot parse {!r} as a length (use mm like 406.4 "
+            'or inches like 16in / 16")'.format(text)
+        )
+    if candidate > 0:
+        return candidate
+    raise ValueError(
+        "--total-length: cannot parse {!r} as a length (use mm like 406.4 or "
+        'inches like 16in / 16")'.format(text)
+    )
+
+
+@dataclass(frozen=True)
+class PlateConfig:
+    """Printer bed geometry: the usable build area after a keep-out margin.
+
+    ``usable_x`` / ``usable_y`` / ``usable_min`` are real, order-independent
+    derived properties (``__post_init__`` references ``usable_min``); a frozen
+    dataclass computing them on read is fine.
+    """
+
+    width: float = 256.0    # bed X, mm (Bambu Lab P1S)
+    depth: float = 256.0    # bed Y, mm
+    margin: float = 10.0    # keep-out per side, mm
+
+    def __post_init__(self) -> None:
+        if self.width <= 0 or self.depth <= 0:
+            raise ValueError("plate dimensions must be positive")
+        if self.margin < 0:
+            raise ValueError("plate margin cannot be negative")
+        if self.usable_min <= 0:
+            raise ValueError("plate margin too large; no usable bed left")
+
+    @property
+    def usable_x(self) -> float:
+        return self.width - 2 * self.margin
+
+    @property
+    def usable_y(self) -> float:
+        return self.depth - 2 * self.margin
+
+    @property
+    def usable_min(self) -> float:
+        return min(self.usable_x, self.usable_y)
+
+
+@dataclass(frozen=True)
+class CanJointConfig:
+    """Segment-to-segment joint, reusing the dovetail vocabulary.
+
+    The joint reuses the existing :class:`ConnectorConfig` dovetail fields and
+    adds snap-detent parameters plus a dedicated molded end-cap boss thickness
+    (``cap``) that is independent of the thin lane wall -- the dovetail rail /
+    socket lives entirely in this boss, not in the lane tube wall.
+    """
+
+    style: str = "dovetail"          # "dovetail" (integrated) or "clip" (fallback)
+    connector: ConnectorConfig = ConnectorConfig(
+        enabled=True, width=14.0, depth=5.0, flare=2.0, clearance=0.20
+    )
+    cap: float = 6.0                 # molded end-cap/boss thickness at a mating
+                                     # face, mm -- the solid block the dovetail
+                                     # is cut into (NOT the lane wall)
+    detent_dia: float = 4.0          # snap bump/dimple diameter, mm
+    detent_depth: float = 1.0        # how far the bump proud / dimple deep, mm
+
+    def __post_init__(self) -> None:
+        if self.style not in ("dovetail", "clip"):
+            raise ValueError("joint style must be 'dovetail' or 'clip'")
+        if self.cap <= 0:
+            raise ValueError("joint cap thickness must be positive")
+        if self.detent_dia <= 0:
+            raise ValueError("detent diameter must be positive")
+        if self.detent_depth <= 0:
+            raise ValueError("detent depth must be positive")
+        # The dovetail depth must stay WITHIN the molded cap boss so the socket
+        # never bites through the cap into the lane bore. A true bound: ``cap``
+        # does not contain ``depth``, so this fires for a deep dovetail. Only
+        # meaningful on the dovetail branch; a clip joint cuts nothing.
+        if self.style == "dovetail" and self.connector.depth >= self.cap:
+            raise ValueError(
+                "joint dovetail depth must be less than the joint cap thickness"
+            )
+
+    @property
+    def length_z(self) -> float:
+        """Feed-axis length the joint consumes at ONE segment-to-segment seam,
+        mm. Each mating face carries a ``cap``-thick molded boss; the dovetail
+        depth lives inside that boss and does not add to it. This is the
+        interior-segment joint reserve (one per interior seam end)."""
+        return self.cap
+
+
+@dataclass(frozen=True)
+class CanDispenserConfig:
+    """Single source of truth for the segmentation + inch-parsing + joint /
+    stack geometry math of a gravity can dispenser.
+
+    A frozen dataclass with ``__post_init__`` validation and derived
+    ``@property`` values, unit-testable with NO CadQuery. Composes a small
+    :class:`PlateConfig` and :class:`CanJointConfig` so each responsibility
+    stays isolated and separately testable. Exactly one of ``total_length_mm``
+    / ``count`` is the driver; the other is derived.
+    """
+
+    can_dia: float                 # can diameter, mm (lane bore)
+    can_length: float              # can length, mm (lane width axis)
+    wall: float = 2.0              # shell wall thickness, mm
+    fit: str = "normal"            # snug / normal / loose -> lane + joint clearance
+    # exactly one driver is set by the generator; the other stays None:
+    total_length_mm: "float | None" = None   # resolved mm (from parse_length_mm)
+    count: "int | None" = None                # capacity target (cans)
+    plate: PlateConfig = PlateConfig()
+    joint: CanJointConfig = CanJointConfig()
+    stack: bool = True             # vertical stacking interface
+    gridfinity_base: bool = False  # optional Gridfinity foot/socket base
+
+    def __post_init__(self) -> None:
+        for name in ("can_dia", "can_length", "wall"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be positive")
+        if self.fit not in FIT_PRESETS:
+            raise ValueError("fit must be 'snug', 'normal' or 'loose'")
+        # exactly one driver:
+        if (self.total_length_mm is None) == (self.count is None):
+            raise ValueError(
+                "exactly one of total_length_mm / count must be set"
+            )
+        if self.total_length_mm is not None and self.total_length_mm <= 0:
+            raise ValueError("total length must be positive")
+        if self.count is not None and self.count < 1:
+            raise ValueError("count must be at least 1")
+        # The dovetail-depth-vs-cap guard lives on CanJointConfig; do NOT
+        # re-check it here (self.joint validated itself first).
+        # the segment CROSS-SECTION must fit the bed (both cross-section axes
+        # land on bed-X / bed-Y), else an oversize can passes every length check
+        # yet yields an unprintable shell:
+        if (self.outer_width > self.plate.usable_x + 1e-9
+                or self.outer_depth > self.plate.usable_y + 1e-9):
+            raise ValueError(
+                "dispenser cross-section does not fit the plate; reduce the can "
+                "size or enlarge the plate"
+            )
+        # at least one segment must physically fit the plate (feed axis) AND
+        # hold a can:
+        if self.cans_per_plate < 1:
+            raise ValueError(
+                "plate too small for even one can of this size; increase the "
+                "plate or reduce the can"
+            )
+        # every actual segment must hold at least one can after its per-segment
+        # (interior) joint reserve -- else the build would emit an empty middle:
+        if self.seg_length <= self.joint_reserve_z + self.pitch_z:
+            raise ValueError(
+                "segment too short to hold a can after the joint reserve; "
+                "shorten the shelf or coarsen the plate"
+            )
+        # the resolved column must hold at least one can after the (once-per-
+        # column) end-cap reserve:
+        if self.capacity < 1:
+            raise ValueError(
+                "total length too short to hold even one can after the end-cap "
+                "reserve; lengthen the shelf or reduce the can"
+            )
+
+    # --- resolved clearance ------------------------------------------------
+
+    @property
+    def clearance(self) -> float:
+        """Per-side lane/joint clearance, mm (mirrors HolderConfig fit)."""
+        return FIT_PRESETS[self.fit]
+
+    # --- lane / shell geometry --------------------------------------------
+
+    @property
+    def lane_bore(self) -> float:
+        """Channel diameter the can rolls in, mm."""
+        return self.can_dia + 2 * self.clearance
+
+    @property
+    def lane_width(self) -> float:
+        """Inner width (can-length axis, X), mm."""
+        return self.can_length + 2 * self.clearance
+
+    @property
+    def outer_width(self) -> float:
+        """Shell X, mm."""
+        return self.lane_width + 2 * self.wall
+
+    @property
+    def outer_depth(self) -> float:
+        """Shell Y, mm (NO front_stop term -- the lip is within the wall)."""
+        return self.lane_bore + 2 * self.wall
+
+    @property
+    def front_stop(self) -> float:
+        """Front retaining lip height (rises from ``bottom_z``), mm."""
+        return max(self.lane_bore * 0.25, 6.0)
+
+    @property
+    def pitch_z(self) -> float:
+        """Feed-axis height one can occupies, mm."""
+        return self.lane_bore + self.clearance
+
+    @property
+    def bottom_z(self) -> float:
+        """The part's bottom datum, pinned to 0.0 (shell bottom cap on z = 0)."""
+        return 0.0
+
+    # --- reserve model -----------------------------------------------------
+
+    @property
+    def column_reserve_z(self) -> float:
+        """Feed-axis length the whole COLUMN loses to end-cap structure --
+        counted ONCE = front_stop (bottom dispense retaining lip) + wall (bottom
+        cap thickness)."""
+        return self.front_stop + self.wall
+
+    @property
+    def joint_reserve_z(self) -> float:
+        """Feed-axis length ONE interior segment loses to the molded joint at
+        its ends, mm = joint.length_z on the dovetail branch, 0 for clip."""
+        return self.joint.length_z if self.joint.style == "dovetail" else 0.0
+
+    # --- capacity / length coupling ---------------------------------------
+
+    @property
+    def total_length(self) -> float:
+        """Resolved overall feed-axis length, mm. total-length driver: the
+        parsed mm verbatim. count driver: column_reserve_z + count * pitch_z."""
+        if self.total_length_mm is not None:
+            return self.total_length_mm
+        return self.column_reserve_z + self.count * self.pitch_z
+
+    @property
+    def capacity(self) -> int:
+        """Total cans the resolved COLUMN holds (floored at 0); the column
+        reserve is subtracted ONCE, across the whole length."""
+        usable = self.total_length - self.column_reserve_z
+        if usable < 0:
+            return 0
+        return int(usable / self.pitch_z + 1e-9)
+
+    # --- segmentation math -------------------------------------------------
+
+    @property
+    def usable_seg_len(self) -> float:
+        """Longest segment the plate allows along the feed axis, mm
+        (= plate.usable_min, conservative and orientation-independent)."""
+        return self.plate.usable_min
+
+    @property
+    def segment_count(self) -> int:
+        """ceil(total_length / usable_seg_len), floored at 1."""
+        return max(1, math.ceil(self.total_length / self.usable_seg_len - 1e-9))
+
+    @property
+    def seg_length(self) -> float:
+        """Even split: total_length / segment_count (each <= usable_seg_len)."""
+        return self.total_length / self.segment_count
+
+    @property
+    def cans_per_plate(self) -> int:
+        """Feasibility floor: cans the longest single plate-sized segment could
+        hold if it were the whole column, subtracting the column reserve once:
+        floor((usable_seg_len - column_reserve_z) / pitch_z), floored at 0."""
+        usable = self.usable_seg_len - self.column_reserve_z
+        if usable < 0:
+            return 0
+        return int(usable / self.pitch_z + 1e-9)
+
+    @property
+    def cans_per_interior_segment(self) -> int:
+        """Reported, illustrative figure: cans a middle segment's own length
+        holds after only its joint reserve (no throat/mouth), floored at 0:
+        floor((seg_length - joint_reserve_z) / pitch_z). Diagnostics / future
+        use only -- NOT used to compute capacity."""
+        usable = self.seg_length - self.joint_reserve_z
+        if usable < 0:
+            return 0
+        return int(usable / self.pitch_z + 1e-9)
+
+    def cans_in_segment(self, index: int) -> int:
+        """Cans physically held by segment ``index`` (0-based). Defined to sum
+        to ``capacity`` EXACTLY: distribute ``capacity`` cans across
+        ``segment_count`` segments as evenly as the integer split allows.
+        base, extra = divmod(capacity, segment_count); segment ``index`` holds
+        base + (1 if index < extra else 0)."""
+        base, extra = divmod(self.capacity, self.segment_count)
+        return base + (1 if index < extra else 0)
+
+    # --- bin delegation (optional Gridfinity base) -------------------------
+
+    @property
+    def base_bin(self) -> "BinConfig":
+        """Minimal BinConfig whose foot lattice sits under the dispenser bottom.
+        grid_x/grid_y round the footprint UP to whole 42 mm cells (>= 1 so a
+        dispenser narrower than one cell still gets a single centered foot);
+        height_units = 1 (we only need the FOOT). stacking_lip (True) is inert
+        here -- only BinFootFeature runs on the base path."""
+        return BinConfig(
+            grid_x=max(1, math.ceil(self.outer_width / 42.0)),
+            grid_y=max(1, math.ceil(self.outer_depth / 42.0)),
+            height_units=1,
+            pitch=42.0,
+        )
