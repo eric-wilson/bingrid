@@ -110,25 +110,22 @@ def test_main_tiny_plate_exits_2(app_mod, tmp_path, capsys):
     assert "error: dispenser cross-section does not fit the plate" in out
 
 
-def test_main_single_piece_clip_writes_no_clip(app_mod, tmp_path):
-    """A single-piece shelf with --lock-style clip has no seam, so no clip is
-    written (design-review Finding 3)."""
+def test_main_single_piece_writes_one_segment(app_mod, tmp_path):
+    """A single-piece shelf writes exactly one segment (STL + STEP)."""
     rc = app_mod.main(["can", "--type", "soda", "--total-length", "200",
-                       "--lock-style", "clip", "--no-input",
-                       "--output-dir", str(tmp_path)])
+                       "--no-input", "--output-dir", str(tmp_path)])
     assert rc == 0
+    assert len(list(tmp_path.glob("*.stl"))) == 1
     assert list(tmp_path.glob("*_seg1of1.stl")), "missing single segment"
-    assert not list(tmp_path.glob("*_clip.stl")), "single piece emitted a clip"
 
 
-def test_main_split_clip_writes_clip(app_mod, tmp_path):
-    """A split --lock-style clip shelf DOES emit the separate bridge clip."""
-    rc = app_mod.main(["can", "--type", "soda", "--total-length", "16in",
-                       "--lock-style", "clip", "--no-input",
-                       "--output-dir", str(tmp_path)])
-    assert rc == 0
-    assert list(tmp_path.glob("*_clip.stl")), "split clip shelf missing clip"
-    assert list(tmp_path.glob("*_clip.step")), "split clip shelf missing clip"
+def test_main_lock_style_flag_removed(app_mod, tmp_path):
+    """--lock-style was removed (the integrated dovetail is the only joint)."""
+    with pytest.raises(SystemExit) as exc:
+        app_mod.main(["can", "--type", "soda", "--total-length", "16in",
+                      "--lock-style", "clip", "--no-input",
+                      "--output-dir", str(tmp_path)])
+    assert exc.value.code == 2
 
 
 # --- interactive custom path -----------------------------------------------
@@ -245,15 +242,6 @@ def test_summary_split_dovetail(app_mod):
     assert "slope" in text
 
 
-def test_summary_split_clip(app_mod):
-    """A split clip shelf reports the separate-bridge clip joint."""
-    cfg, text = _summary(app_mod, ["--type", "soda", "--total-length", "16in",
-                                   "--lock-style", "clip"])
-    assert cfg.segment_count == 2
-    assert "joint: clip (separate bridge)" in text
-    assert "identical footprint, slope-offset floor" in text
-
-
 def test_summary_side_pattern_reported(app_mod):
     cfg, text = _summary(app_mod, ["--type", "soda", "--total-length", "16in",
                                    "--side-pattern", "slots"])
@@ -279,7 +267,7 @@ def test_option_order_and_flags():
     assert dests == [
         "type", "can_dia", "can_length", "total_length", "count", "plate",
         "plate_margin", "wall", "slope_deg", "fit", "side_pattern",
-        "lock_style", "stack", "gridfinity_base", "output_dir", "name",
+        "stack", "gridfinity_base", "output_dir", "name",
     ]
     assert _opt(spec, "type").choices[-1] == "custom"
     assert _opt(spec, "type").default == "soda"
@@ -336,15 +324,13 @@ def test_can_default_name_preset(app_mod, gridfinity):
 def test_can_default_name_custom_and_tags(app_mod, gridfinity):
     args = _parse(app_mod, ["--type", "custom", "--can-dia", "70",
                             "--can-length", "120", "--total-length", "16in",
-                            "--no-stack", "--gridfinity-base",
-                            "--lock-style", "clip"])
+                            "--no-stack", "--gridfinity-base"])
     cfg = _can().build_config(args)
     e = gridfinity.ModelExporter("/tmp")
     name = e.can_default_name(cfg)
     assert name.startswith("can_70x120_406mm")
     assert "_nostack" in name
     assert "_gf" in name
-    assert "_clip" in name
 
 
 def test_can_segment_name(gridfinity):

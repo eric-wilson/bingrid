@@ -26,7 +26,6 @@ from .geometry import (
     BinBodyFeature,
     BinFeature,
     BinFootFeature,
-    BridgeClipFeature,
     CanDispenser,
     CellOpeningFeature,
     ConnectorFeature,
@@ -84,6 +83,5 @@ __all__ = [
     "SegmentJointFeature",
     "StackInterfaceFeature",
     "GridfinityBaseFeature",
-    "BridgeClipFeature",
     "CanDispenser",
 ]

@@ -2,8 +2,7 @@
 #
 # Generate a spread of can-storage gravity dispenser samples to eyeball in
 # Bambu Studio. One file is written PER SEGMENT (plate-aware length
-# segmentation), joined by the integrated dovetail+snap joint (or a separate
-# bridge clip under --lock-style clip).
+# segmentation), joined by the integrated dovetail+snap joint when split.
 #
 # Run from the repo root:   ./run-sample-cans.sh
 # (or copy the lines you want). Output lands in src/.output/can-samples/
@@ -22,7 +21,6 @@
 #   --slope-deg      floor slope toward the front, degrees (0<slope<30; def 2.0)
 #   --fit            snug / normal / loose clearance preset (default normal)
 #   --side-pattern   side-wall cutout: hex (default) / slots / solid
-#   --lock-style     segment joint (only when split): dovetail (default) / clip
 #   --no-stack       disable the vertical stacking interface
 #   --gridfinity-base add a Gridfinity foot base (default: plain flat bottom)
 #   --output-dir     output folder (default .output)
@@ -48,9 +46,9 @@ bingrid can --type soda --total-length 22in \
 bingrid can --type soup_reg --count 10 \
     --output-dir "$OUT" --name can_soup_reg_10
 
-# Separate bridge-clip joint instead of the integrated dovetail.
-bingrid can --type soda --total-length 16in --lock-style clip \
-    --output-dir "$OUT" --name can_soda_16in_clip
+# 16" shelf for chunky-style soup (78 x 126 mm).
+bingrid can --type chunky --total-length 16in \
+    --output-dir "$OUT" --name can_chunky_16in
 
 # Optional Gridfinity foot base under the first segment.
 bingrid can --type soda --total-length 16in --gridfinity-base \

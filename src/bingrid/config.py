@@ -1315,7 +1315,6 @@ class CanJointConfig:
     socket lives entirely in this boss, not in the lane tube wall.
     """
 
-    style: str = "dovetail"          # "dovetail" (integrated) or "clip" (fallback)
     connector: ConnectorConfig = ConnectorConfig(
         enabled=True, width=14.0, depth=5.0, flare=2.0, clearance=0.20
     )
@@ -1326,8 +1325,6 @@ class CanJointConfig:
     detent_depth: float = 1.0        # how far the bump proud / dimple deep, mm
 
     def __post_init__(self) -> None:
-        if self.style not in ("dovetail", "clip"):
-            raise ValueError("joint style must be 'dovetail' or 'clip'")
         if self.cap <= 0:
             raise ValueError("joint cap thickness must be positive")
         if self.detent_dia <= 0:
@@ -1336,9 +1333,8 @@ class CanJointConfig:
             raise ValueError("detent depth must be positive")
         # The dovetail depth must stay WITHIN the molded cap boss so the socket
         # never bites through the cap into the lane bore. A true bound: ``cap``
-        # does not contain ``depth``, so this fires for a deep dovetail. Only
-        # meaningful on the dovetail branch; a clip joint cuts nothing.
-        if self.style == "dovetail" and self.connector.depth >= self.cap:
+        # does not contain ``depth``, so this fires for a deep dovetail.
+        if self.connector.depth >= self.cap:
             raise ValueError(
                 "joint dovetail depth must be less than the joint cap thickness"
             )
@@ -1453,13 +1449,11 @@ class CanDispenserConfig:
         # first (thinnest) seam; too shallow a slope leaves no room for the
         # snap detent (or, near 0 deg, for the tab at all):
         if (
-            self.joint.style == "dovetail"
-            and self.segment_count > 1
+            self.segment_count > 1
             and self.joint_tab_height < self.joint.detent_dia
         ):
             raise ValueError(
-                "slope too shallow for the dovetail joint; raise --slope-deg "
-                "or use --lock-style clip"
+                "slope too shallow for the dovetail joint; raise --slope-deg"
             )
 
     # --- resolved clearance ------------------------------------------------
@@ -1589,8 +1583,8 @@ class CanDispenserConfig:
     @property
     def joint_reserve_x(self) -> float:
         """Roll run ONE interior seam end loses to the molded joint boss, mm =
-        joint.length_x on the dovetail branch, 0 for clip."""
-        return self.joint.length_x if self.joint.style == "dovetail" else 0.0
+        joint.length_x (the integrated dovetail is the only joint)."""
+        return self.joint.length_x
 
     # --- capacity / length coupling ---------------------------------------
 

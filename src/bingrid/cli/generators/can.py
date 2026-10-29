@@ -17,7 +17,7 @@ two ``--can-*`` flags), so precheck/build_config never need to inspect raw argv.
 The headline capability is plate-aware length segmentation along the long
 (roll) axis: one file is written per segment, joined by an integrated
 dovetail+snap joint ONLY when the shelf is split (a single-plate shelf is one
-piece with no joint), with a separate bridge clip under ``--lock-style clip``.
+piece with no joint).
 """
 from __future__ import annotations
 
@@ -94,12 +94,6 @@ OPTIONS = (
         "side-wall cutout pattern: honeycomb hex (default), vertical slots, "
         "or solid full walls",
         default="hex", choices=("hex", "slots", "solid"),
-    ),
-    OptionSpec(
-        "lock_style", "--lock-style", OptionType.CHOICE,
-        "segment joint (only when split): integrated dovetail (default) or "
-        "separate clip",
-        default="dovetail", choices=("dovetail", "clip"),
     ),
     OptionSpec(
         "stack", "--no-stack", OptionType.BOOL,
@@ -180,7 +174,6 @@ def build_config(args: Namespace) -> CanDispenserConfig:
 
     # 4. Resolve the joint: the dovetail slide fit mirrors --fit.
     joint = CanJointConfig(
-        style=args.lock_style,
         connector=ConnectorConfig(
             enabled=True, width=14.0, depth=5.0, flare=2.0,
             clearance=FIT_PRESETS[args.fit],
@@ -285,12 +278,6 @@ def build_and_export(
         model = builder.build_segment(seg)
         seg_name = exporter.can_segment_name(base, seg.index, seg.count)
         paths += exporter.export(model, config, name=seg_name)
-    # The separate bridge clip only exists to re-join a SPLIT shelf; a
-    # single-piece shelf has no interior seam, so it emits no clip
-    # (design-review Finding 3).
-    if config.joint.style == "clip" and config.segment_count > 1:
-        clip = builder.build_clip()
-        paths += exporter.export(clip, config, name=f"{base}_clip")
     return paths
 
 
@@ -326,15 +313,9 @@ def summary(config: CanDispenserConfig, paths: "list[Path]") -> str:
     if split:
         seg_line += " (identical footprint, slope-offset floor)"
 
-    # Three distinct joint states (design-review Finding 6): a single piece has
-    # no seam, a split shelf joins with the integrated dovetail or a separate
-    # bridge clip.
-    if not split:
-        joint_desc = "none (single piece)"
-    elif config.joint.style == "dovetail":
-        joint_desc = "dovetail (snap-detent)"
-    else:
-        joint_desc = "clip (separate bridge)"
+    # A single piece has no seam; a split shelf joins with the integrated
+    # dovetail.
+    joint_desc = "dovetail (snap-detent)" if split else "none (single piece)"
 
     lines = [
         f"Built can dispenser: {head} "

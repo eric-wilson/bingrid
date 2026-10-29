@@ -121,8 +121,7 @@ class ModelExporter:
         """Reproducible base name for a can dispenser config.
 
         Pattern: ``can_<type-or-custom>_<len>mm`` with optional tags
-        ``_nostack`` (stacking off), ``_gf`` (gridfinity base on), ``_clip``
-        (lock-style clip). A 406 mm soda dispenser -> ``can_soda_406mm``; a
+        ``_nostack`` (stacking off), ``_gf`` (gridfinity base on). A 406 mm soda dispenser -> ``can_soda_406mm``; a
         custom 70x120 can -> ``can_70x120_406mm``. Floats use the same
         :func:`_trim` helper the bin/holder names use. The preset name is
         recovered via a LAZY import of ``cans`` (keeping the module import path
@@ -145,8 +144,6 @@ class ModelExporter:
             name += "_nostack"
         if config.gridfinity_base:
             name += "_gf"
-        if config.joint.style == "clip":
-            name += "_clip"
         return name
 
     def can_segment_name(self, base: str, index: int, count: int) -> str:

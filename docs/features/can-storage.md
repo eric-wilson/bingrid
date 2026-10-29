@@ -137,7 +137,7 @@ whole-shelf slope rise** — still comfortably under the bed for soda-class cans
   inch) OR `--count` (capacity target) — exactly one. One file per segment.
 - **Dovetail joint only when the shelf is split** — a single-plate shelf is one
   piece with no joint; split shelves join X-segments with the integrated
-  dovetail, with a `--lock-style clip` fallback.
+  dovetail (the only segment joint — see Decision 10).
 - **Optional Gridfinity base** (off by default) reconciled with the sloped
   floor.
 
@@ -392,7 +392,7 @@ column_reserve_x = front_lip_base_x + wall       # roll run lost to the front li
                                                  # base (X) + the back-stop wall,
                                                  # counted ONCE across the shelf
                                                  # = wall + wall = 2·wall
-joint_reserve_x  = joint.length_x if lock_style == "dovetail" else 0.0
+joint_reserve_x  = joint.length_x
                                                  # per interior seam end; the
                                                  # molded dovetail cap boss
 ```
@@ -401,7 +401,7 @@ joint_reserve_x  = joint.length_x if lock_style == "dovetail" else 0.0
 `front_lip_base_x = wall`) — it no longer references any Z height. It is the
 roll run the lip base and back-stop wall remove from the usable floor, subtracted
 once across the whole shelf. `joint_reserve_x` is the small boss the dovetail
-occupies at an interior seam (0 for the clip fallback, which leaves flat faces).
+occupies at an interior seam.
 A **single-segment shelf has no interior seam**, so its `joint_reserve_x` is zero
 and it loses only the column reserve.
 
@@ -521,11 +521,10 @@ inline) the shipped text is being replaced.
   `capacity < 1` →
   `"total length too short to hold even one can after the end reserve; lengthen the shelf or reduce the can"`
   (only reachable on the length driver; `--count 1` resolves to `capacity 1`).
-- **Dovetail tab tall enough for the detent** (split dovetail shelves only):
-  `joint.style == "dovetail" and segment_count > 1 and joint_tab_height <
-  joint.detent_dia` →
-  `"slope too shallow for the dovetail joint; raise --slope-deg or use --lock-style clip"`.
-  Single-piece and clip shelves are unaffected.
+- **Dovetail tab tall enough for the detent** (split shelves only):
+  `segment_count > 1 and joint_tab_height < joint.detent_dia` →
+  `"slope too shallow for the dovetail joint; raise --slope-deg"`.
+  Single-piece shelves are unaffected.
 
 The dovetail-depth-vs-cap guard lives on `CanJointConfig` (below); the dispenser
 does not re-check it.
@@ -539,18 +538,16 @@ vocabulary** (`width`/`depth`/`flare`/`clearance`, with the derived
 detent. In the built geometry the joint lives in the **solid floor slab** at
 each seam (see `SegmentJointFeature`), never the thin lane or side wall:
 
-- `style`: `"dovetail"` (integrated) or `"clip"` (fallback).
 - `connector`: `ConnectorConfig(enabled=True, width=14.0, depth=5.0, flare=2.0,
   clearance=…)` — `build_config` overrides `clearance` from the resolved `--fit`.
 - `cap` (default `6.0 mm`): the solid boss the dovetail is cut into, at a mating
-  face along X. Guard: `style == "dovetail" and connector.depth >= cap` →
+  face along X. Guard: `connector.depth >= cap` →
   `"joint dovetail depth must be less than the joint cap thickness"`. With the
   defaults (`depth=5.0`, `cap=6.0`) this passes, so the headline soda builds
   stand.
 - `detent_dia` / `detent_depth` (default `4.0` / `1.0 mm`): the snap bump/dimple.
 - `length_x` property = `cap` (renamed from the shipped `length_z`; the roll-axis
-  length one seam end consumes), the value `joint_reserve_x` reads on the
-  dovetail branch (0 for clip).
+  length one seam end consumes), the value `joint_reserve_x` reads.
 
 ### `PlateConfig` (bed geometry)
 
@@ -710,10 +707,9 @@ Feature classes and responsibilities (all in use-orientation):
    first seam: `joint_tab_height = floor_slab + slope_rise_x − wall −
    clearance` (≈ 9.1 mm 16in / 8.5 mm 22in soda at 2°). A split dovetail shelf
    whose `joint_tab_height < detent_dia` is rejected with `"slope too shallow
-   for the dovetail joint; raise --slope-deg or use --lock-style clip"`, so the
+   for the dovetail joint; raise --slope-deg"`, so the
    joint and its detent are never silently dropped. Every segment exports as **one** connected
-   solid (no floating rail). **Self-skips when
-   `lock_style == "clip"`**, and on a **single segment** both `male_pos` and
+   solid (no floating rail). On a **single segment** both `male_pos` and
    `female_neg` are false so it self-skips — the single piece has **no dovetail
    at all** (the key fix).
 7. **`StackInterfaceFeature`** — the stackable top: a registration lip around the
@@ -736,9 +732,6 @@ Feature classes and responsibilities (all in use-orientation):
    keeps its `z = 0` datum, so the footed front segment's floor and joint tab
    line up with the footless segments behind it. **Self-skips when off** (the
    default).
-9. **`BridgeClipFeature`** (fallback only) — when `lock_style == "clip"`, a small
-   helper builds a **separate** bridge clip solid the generator exports as its own
-   file alongside the segments; the integrated joint self-skips.
 
 Builder:
 
@@ -746,7 +739,6 @@ Builder:
 class CanDispenser:
     def __init__(self, config, features=None): ...
     def build_segment(self, segment: SegmentSpec) -> cq.Workplane: ...
-    def build_clip(self) -> cq.Workplane: ...
 ```
 
 Default pipeline order: `LaneShellFeature`, `SlopedFloorFeature`,
@@ -766,8 +758,6 @@ lip/connector features already follow).
   seam + back stop, `female_neg` true, `floor_base_z == slope_rise_x`); one
   dovetail between them, floors forming one continuous ramp across the seam.
 - **`--side-pattern solid`:** `SidePatternFeature` self-skips; full side walls.
-- **Clip fallback:** every seam face flat (no rails); the separate bridge clip
-  spans the seam externally.
 
 ## `can` generator — `src/bingrid/cli/generators/can.py`
 
@@ -792,11 +782,10 @@ raw-dims flags, so precheck/build_config never inspect raw argv.
 | 9 | `slope_deg` | `--slope-deg` | FLOAT | `5.0` | — | — | floor slope toward the front, degrees (cans roll forward); `0 < slope_deg < 30` |
 | 10 | `fit` | `--fit` | CHOICE | `normal` | `("snug","normal","loose")` | — | clearance preset: snug 0.25 / normal 0.40 / loose 0.60 mm (lane + joint) |
 | 11 | `side_pattern` | `--side-pattern` | CHOICE | `hex` | `("hex","slots","solid")` | — | side-wall cutout pattern: honeycomb `hex` (default), vertical `slots`, or `solid` full walls |
-| 12 | `lock_style` | `--lock-style` | CHOICE | `dovetail` | `("dovetail","clip")` | — | segment joint (only when split): integrated `dovetail` (default) or separate `clip` |
-| 13 | `stack` | `--no-stack` | BOOL | `True` | `NEGATIVE_OFF` (no `negative_flag`) | — | disable the vertical stacking interface |
-| 14 | `gridfinity_base` | `--gridfinity-base` | BOOL | `False` | `POSITIVE_ON` | — | add a Gridfinity foot base under a flat pad (default: plain sloped floor) |
-| 15 | `output_dir` | `--output-dir` | PATH | `Path(".output")` | — | — | directory for STL/STEP output |
-| 16 | `name` | `--name` | STR | `None` | — | — | base file name (default: derived from config) |
+| 12 | `stack` | `--no-stack` | BOOL | `True` | `NEGATIVE_OFF` (no `negative_flag`) | — | disable the vertical stacking interface |
+| 13 | `gridfinity_base` | `--gridfinity-base` | BOOL | `False` | `POSITIVE_ON` | — | add a Gridfinity foot base under a flat pad (default: plain sloped floor) |
+| 14 | `output_dir` | `--output-dir` | PATH | `Path(".output")` | — | — | directory for STL/STEP output |
+| 15 | `name` | `--name` | STR | `None` | — | — | base file name (default: derived from config) |
 
 > **Rows 4 and 5 (`--total-length` / `--count`) are a mutually-exclusive
 > required pair** — exactly one must be given. Both carry `default=None` and are
@@ -842,7 +831,7 @@ references):
    (a `ValueError` → dispatcher exit 2), `count=None`; else `count = args.count`.
 3. **Resolve the plate:** split `args.plate` → `PlateConfig(width, depth,
    margin=args.plate_margin)`.
-4. **Resolve the joint:** `CanJointConfig(style=args.lock_style, connector=…)`
+4. **Resolve the joint:** `CanJointConfig(connector=…)`
    with `connector.clearance = FIT_PRESETS[args.fit]`.
 5. Construct and return the frozen `CanDispenserConfig(…)` (passing `slope_deg`,
    `side_pattern`, `stack`, `gridfinity_base`); any invariant failure →
@@ -874,8 +863,6 @@ Builds `make_segments(config)` (a pure helper → ordered `SegmentSpec` list, le
 names the base via `args.name or exporter.can_default_name(config)`, and for each
 segment builds + exports STL + STEP under
 `exporter.can_segment_name(base, seg.index, seg.count)` (the `_segNofM` naming).
-When `lock_style == "clip"`, also builds and exports the standalone bridge clip
-as `f"{base}_clip"`.
 
 ### `summary(config, paths) -> str`
 
@@ -916,7 +903,7 @@ this rework).
 ## Exporter — `src/bingrid/exporter.py`
 
 No new work: `can_default_name` (`can_<type-or-custom>_<len>mm[_tags]`,
-e.g. `can_soda_406mm`; tags `_nostack` / `_gf` / `_clip`) and
+e.g. `can_soda_406mm`; tags `_nostack` / `_gf`) and
 `can_segment_name` (`<base>_seg<index+1>of<count>` → `_segNofM`) already exist
 and are reused verbatim. `export` already accepts
 `GridConfig | BinConfig | CanDispenserConfig` and writes STL + STEP from
@@ -927,7 +914,7 @@ shape is unchanged; v1 keeps the existing tags.)
 ## Samples — `run-sample-cans.sh`
 
 The shipped script already carries the two required targets (16in / 22in soda)
-plus illustrative `--count`, `--lock-style clip`, and `--gridfinity-base` lines;
+plus illustrative `--count`, `--type chunky`, and `--gridfinity-base` lines;
 it is kept. A follow-up edit may add a `--side-pattern slots` and a
 `--slope-deg` example to show the new controls, but the required 16in/22in lines
 stand.
@@ -996,7 +983,7 @@ split: `tests/test_cans.py`, `tests/test_can_config.py`, `tests/test_can_cli.py`
 - **Count driver:** `--count N` → `total_length == column_reserve_x + N·pitch_x`,
   `capacity == N`; exact partition `sum(cans_in_segment(i)) == capacity`.
 - **Reserve model:** `column_reserve_x` subtracted exactly once;
-  `joint_reserve_x == 0` for clip and `== joint.length_x` for dovetail;
+  `joint_reserve_x == joint.length_x`;
   `cans_in_segment(i) >= 0`.
 - **Validation guards (exact strings):** both drivers / neither driver →
   `ValueError`; plate margin ≥ half the bed → `ValueError`; cross-section too big
@@ -1077,8 +1064,7 @@ the built segment into `MeshInspector` and assert:
   voids. (Volume delta via `MeshInspector.volume`, the material-removed check.)
 - **Joint mates + unions:** build two adjacent X-segments; the male rail's
   extents ≈ the female socket's extents minus `2·clearance` (slide fit), and the
-  two solids **union into one valid, watertight solid** at the seam. Clip mode
-  produces a separate clip file and flat seam faces (no rail void).
+  two solids **union into one valid, watertight solid** at the seam.
 - **16in / 22in soda split counts:** `main(["can","--type","soda",
   "--total-length","16in",…])` writes exactly `seg1of2` + `seg2of2`; `22in`
   writes `seg1of3..seg3of3`. Inch parsing is exercised end-to-end here.
@@ -1144,7 +1130,7 @@ or committed.
    clearance along X.
 4. **Dovetail only when split.** A shelf fitting one plate is a single piece with
    **no joint**. Segmentation is along X; split shelves join X-segments with the
-   integrated dovetail (clip fallback). The vertical/stacking dovetail is the
+   integrated dovetail (the only segment joint). The vertical/stacking dovetail is the
    stack-lock interface between two stacked units, **not** a print-splitting
    mechanism — vertical splitting essentially never triggers for a short
    dispenser.
@@ -1176,6 +1162,12 @@ or committed.
    segments share a footprint and height but are **not interchangeable** — the
    floor elevation differs per segment. The summary/README say "identical
    footprint, slope-offset floor," never "interchangeable."
+10. **No separate bridge clip — USER DECISION.** An earlier draft offered a
+    `--lock-style clip` fallback (an external strap under the seam). Review found
+    the strap had nothing to engage on the X-frame shell, and the user chose to
+    remove the option rather than add underside pockets. The integrated
+    floor-slab dovetail is the only segment joint; a slope too shallow for it is
+    rejected with "raise --slope-deg".
 
 ### Convergence-review resolutions (geometry)
 

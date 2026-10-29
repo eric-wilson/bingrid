@@ -44,7 +44,7 @@ PRESETS: "dict[str, CanPreset]" = {
     "soda_slim": CanPreset("soda_slim", 58.0, 135.0),
     "soup_small": CanPreset("soup_small", 66.0, 76.0),
     "soup_reg": CanPreset("soup_reg", 74.0, 101.0),
-    "chunky": CanPreset("chunky", 75.0, 110.0),
+    "chunky": CanPreset("chunky", 78.0, 126.0),
     "tall": CanPreset("tall", 83.0, 119.0),
 }
 

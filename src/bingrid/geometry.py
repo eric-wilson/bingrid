@@ -1517,8 +1517,7 @@ class SegmentJointFeature(DispenserFeature):
     AWAY from the mating face into each part's own side (``+X`` past the male
     face, ``+X`` into the female body).
 
-    Self-skips when ``joint.style == "clip"`` and when BOTH ``male_pos`` and
-    ``female_neg`` are false, so a single segment gets NO dovetail.
+    Self-skips when BOTH ``male_pos`` and ``female_neg`` are false, so a single segment gets NO dovetail.
     """
 
     @staticmethod
@@ -1534,8 +1533,6 @@ class SegmentJointFeature(DispenserFeature):
         config: CanDispenserConfig,
         segment: SegmentSpec,
     ) -> cq.Workplane:
-        if config.joint.style == "clip":
-            return model
         if not segment.male_pos and not segment.female_neg:
             return model
         connector = config.joint.connector
@@ -1730,7 +1727,7 @@ class StackInterfaceFeature(DispenserFeature):
         Every shelf with the same segment specs gets the same start, so the
         lip and recess still register segment-for-segment.
         """
-        if config.joint.style == "dovetail" and segment.female_neg:
+        if segment.female_neg:
             tab_reach = config.joint.connector.depth + config.joint.detent_depth
             return max(cls.INSET, tab_reach + config.clearance)
         return cls.INSET
@@ -1768,51 +1765,8 @@ class GridfinityBaseFeature(DispenserFeature):
         return model.union(foot)
 
 
-class BridgeClipFeature:
-    """Standalone bridge clip solid (clip lock-style only) -- X-frame.
-
-    NOT a :class:`DispenserFeature` applied to a segment -- a separate clip
-    solid the generator exports once as its own file when ``joint.style ==
-    "clip"`` and the shelf is actually split. A flat external strap that bridges
-    one X-seam lying against the shell, dimensioned to the X-frame (design
-    Finding 2):
-
-        width (Y)  = lane_width                 # spans the lane across Y
-        thick (Z)  = max(wall * 2.0, 4.0)
-        span  (X)  = 2 * pitch_x                # straddles the seam, one pitch
-                                                 # each side
-
-    with two hooking lips, one at each X end, projecting in ``+Z`` to grab the
-    seam. It registers flat against the outer underside of two adjacent
-    segments, located on the seam at its X midpoint. Replaces the integrated
-    joint (which self-skips in clip mode).
-    """
-
-    @staticmethod
-    def build(config: CanDispenserConfig) -> cq.Workplane:
-        width = config.lane_width          # Y
-        thick = max(config.wall * 2.0, 4.0)  # Z
-        span = 2 * config.pitch_x          # X
-        bar = cq.Workplane("XY").box(
-            span, width, thick, centered=(True, True, False)
-        )
-        # Two hooking lips, one at each X end, projecting in +Z.
-        lip_span_x = min(config.wall * 1.5, span / 3.0)
-        lip_h = max(config.wall * 1.5, thick)
-        lip = cq.Workplane("XY").box(
-            lip_span_x, width, lip_h, centered=(True, True, False)
-        )
-        bar = bar.union(
-            lip.translate((-span / 2.0 + lip_span_x / 2.0, 0.0, thick))
-        )
-        bar = bar.union(
-            lip.translate((span / 2.0 - lip_span_x / 2.0, 0.0, thick))
-        )
-        return bar
-
-
 class CanDispenser:
-    """Builds one can-dispenser SEGMENT (and the optional clip) from config."""
+    """Builds one can-dispenser SEGMENT from config."""
 
     def __init__(
         self,
@@ -1841,7 +1795,3 @@ class CanDispenser:
         for feature in self.features:
             model = feature.apply(model, self.config, segment)
         return model
-
-    def build_clip(self) -> cq.Workplane:
-        """Build the standalone bridge clip (clip lock-style only)."""
-        return BridgeClipFeature.build(self.config)

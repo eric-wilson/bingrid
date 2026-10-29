@@ -34,7 +34,7 @@ import numpy as np
 import pytest
 
 from bingrid.cans import PRESETS, preset_names
-from bingrid.config import CanDispenserConfig, CanJointConfig
+from bingrid.config import CanDispenserConfig
 
 pytestmark = pytest.mark.integration
 
@@ -84,7 +84,7 @@ def _expected_x_extent(cfg, seg):
     reach (the female socket on ``female_neg`` is a CUT and adds nothing).
     """
     extra = 0.0
-    if seg.male_pos and cfg.joint.style == "dovetail":
+    if seg.male_pos:
         extra = cfg.joint.connector.depth + cfg.joint.detent_depth
     return seg.length + extra
 
@@ -166,34 +166,27 @@ def test_every_preset_builds_watertight_with_slope_bbox(
 # --- (a2) every exported segment is ONE connected solid ---------------------
 
 @pytest.mark.parametrize(
-    "length,pattern,style,stack,gf_base",
+    "length,pattern,stack,gf_base",
     [
-        (L22, "hex", "dovetail", True, False),     # middle seg: male + female
-        (L16, "slots", "dovetail", True, False),
-        (L16, "solid", "dovetail", False, False),
-        (L16, "hex", "clip", True, False),
-        (L16, "solid", "dovetail", True, True),    # gridfinity foot on front
-        (200.0, "hex", "dovetail", True, False),   # single piece
+        (L22, "hex", True, False),     # middle seg: male + female
+        (L16, "slots", True, False),
+        (L16, "solid", False, False),
+        (L16, "solid", True, True),    # gridfinity foot on front
+        (200.0, "hex", True, False),   # single piece
     ],
 )
 def test_every_segment_is_one_connected_solid(
-    gridfinity, tmp_path, length, pattern, style, stack, gf_base
+    gridfinity, tmp_path, length, pattern, stack, gf_base
 ):
     cfg = CanDispenserConfig(**SODA, total_length_mm=length,
                              side_pattern=pattern, stack=stack,
-                             gridfinity_base=gf_base,
-                             joint=CanJointConfig(style=style))
+                             gridfinity_base=gf_base)
     for seg in _segments(cfg):
         model, insp = _local(gridfinity, tmp_path, cfg, seg, f"one_{seg.index}")
         assert model.val().isValid()
         assert len(model.solids().vals()) == 1, f"segment {seg.index}"
         assert insp.is_watertight
         assert _bodies(insp) == 1, f"segment {seg.index} mesh is disjoint"
-    if style == "clip" and cfg.segment_count > 1:
-        clip = gridfinity.CanDispenser(cfg).build_clip()
-        assert len(clip.solids().vals()) == 1
-        cp = gridfinity.ModelExporter(tmp_path).export(clip, cfg, name="clip1")
-        assert _bodies(_inspector(cp[0])) == 1
 
 
 # --- (b) vertical lane clearance >= lane_bore everywhere --------------------
@@ -585,26 +578,6 @@ def test_joint_tab_fits_socket_in_floor_slab(gridfinity, tmp_path):
     assert tab_sl is not None
     tab_z, _ = _xslice_zy(tab_sl)
     assert tab_z <= seam_floor - cfg.wall + 0.2
-
-
-def test_clip_mode_separate_solid_and_flat_seams(gridfinity, tmp_path):
-    cfg = CanDispenserConfig(**SODA, total_length_mm=L16, stack=False,
-                             joint=CanJointConfig(style="clip"))
-    builder = gridfinity.CanDispenser(cfg)
-    segs = _segments(cfg)
-    assert len(segs) == 2
-    exporter = gridfinity.ModelExporter(tmp_path)
-    front = builder.build_segment(segs[0])
-    p = exporter.export(front, cfg, name="clip_front")
-    assert front.val().isValid()
-    insp = _inspector(p[0], normalize=False)
-    conn = cfg.joint.connector
-    beyond = insp.slice_at(segs[0].length + conn.depth / 2.0, "x")
-    assert beyond is None or beyond.solid_area == pytest.approx(0.0, abs=1e-6)
-    clip = builder.build_clip()
-    assert clip.val().isValid()
-    cp = exporter.export(clip, cfg, name="clip_strap")
-    assert _inspector(cp[0]).is_watertight
 
 
 # --- CLI split counts (inch parsing end-to-end) -----------------------------

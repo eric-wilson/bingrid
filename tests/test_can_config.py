@@ -23,6 +23,16 @@ def _dispenser(config_mod, **kw):
     return config_mod.CanDispenserConfig(**base)
 
 
+def _min_joint(config_mod):
+    """A minimal-cap dovetail joint (joint_reserve_x == 1 mm) so a one-can
+    shelf clears the segment-too-short guard and the capacity / length math can
+    be exercised in isolation."""
+    connector = config_mod.ConnectorConfig(
+        enabled=True, width=14.0, depth=0.5, flare=0.2, clearance=0.20
+    )
+    return config_mod.CanJointConfig(connector=connector, cap=1.0)
+
+
 def _floor_base_z(config_mod, index, cfg):
     """The continuous-ramp floor offset for a segment, computed from the config
     (same formula ``make_segments`` uses)."""
@@ -320,9 +330,9 @@ def test_even_split_invariant(config_mod, length):
 def test_count_driver_round_trip(config_mod, n):
     # A single-can count resolves to one short segment; with the default
     # dovetail joint the (count-independent) joint reserve would trip the
-    # segment-too-short guard, so use a clip joint (joint_reserve_x == 0) to
-    # exercise the capacity/length coupling in isolation.
-    joint = config_mod.CanJointConfig(style="clip")
+    # segment-too-short guard, so use a minimal-cap joint to exercise the
+    # capacity/length coupling in isolation.
+    joint = _min_joint(config_mod)
     d = _dispenser(config_mod, count=n, joint=joint)
     assert d.total_length == pytest.approx(d.column_reserve_x + n * d.pitch_x)
     assert d.capacity == n
@@ -436,9 +446,9 @@ def test_guard_segment_too_short(config_mod):
     # Build a plate that passes the cross-section and cans_per_plate guards, yet
     # an even two-segment split lands seg_length == joint_reserve_x + pitch_x,
     # tripping the segment-too-short guard specifically.
-    probe = _dispenser(config_mod, count=1, joint=config_mod.CanJointConfig(style="clip"))
+    probe = _dispenser(config_mod, count=1, joint=_min_joint(config_mod))
     pitch = probe.pitch_x
-    dovetail = config_mod.CanJointConfig()  # style dovetail, length_x == cap == 6.0
+    dovetail = config_mod.CanJointConfig()  # default dovetail, length_x == cap == 6.0
     jr = dovetail.length_x
     margin = 10.0
     usable = max(
@@ -455,10 +465,11 @@ def test_guard_segment_too_short(config_mod):
 
 def test_guard_zero_capacity_length_driver(config_mod):
     # A length above pitch_x but below column_reserve_x + pitch_x -> capacity 0.
-    # Use a clip joint so the (count-independent) dovetail reserve doesn't trip
-    # the segment-too-short guard first -- we want the capacity guard here.
-    clip = config_mod.CanJointConfig(style="clip")
-    probe = _dispenser(config_mod, count=1, joint=clip)
+    # Use a minimal-cap joint so the (count-independent) dovetail reserve
+    # doesn't trip the segment-too-short guard first -- we want the capacity
+    # guard here.
+    joint = _min_joint(config_mod)
+    probe = _dispenser(config_mod, count=1, joint=joint)
     pitch = probe.pitch_x
     reserve = probe.column_reserve_x
     length = pitch + reserve / 2.0
@@ -467,22 +478,22 @@ def test_guard_zero_capacity_length_driver(config_mod):
         ValueError,
         match="total length too short to hold even one can after the end reserve",
     ):
-        _dispenser(config_mod, total_length_mm=length, joint=clip)
+        _dispenser(config_mod, total_length_mm=length, joint=joint)
 
 
 def test_positive_boundary_length_driver_capacity_one(config_mod):
     # At exactly column_reserve_x + pitch_x the shelf holds exactly one can.
-    # A clip joint keeps the single short segment past the segment-too-short
-    # guard so the boundary capacity is observable.
-    clip = config_mod.CanJointConfig(style="clip")
-    probe = _dispenser(config_mod, count=1, joint=clip)
+    # A minimal-cap joint keeps the single short segment past the
+    # segment-too-short guard so the boundary capacity is observable.
+    joint = _min_joint(config_mod)
+    probe = _dispenser(config_mod, count=1, joint=joint)
     length = probe.column_reserve_x + probe.pitch_x
-    d = _dispenser(config_mod, total_length_mm=length, joint=clip)
+    d = _dispenser(config_mod, total_length_mm=length, joint=joint)
     assert d.capacity == 1
 
 
 def test_count_one_builds_capacity_one(config_mod):
-    d = _dispenser(config_mod, count=1, joint=config_mod.CanJointConfig(style="clip"))
+    d = _dispenser(config_mod, count=1, joint=_min_joint(config_mod))
     assert d.capacity == 1
 
 
@@ -548,12 +559,6 @@ def test_clearance_maps_to_fit_preset(config_mod, fit, mm):
     assert d.clearance == pytest.approx(config_mod.FIT_PRESETS[fit])
 
 
-def test_joint_reserve_clip_is_zero(config_mod):
-    joint = config_mod.CanJointConfig(style="clip")
-    d = _dispenser(config_mod, total_length_mm=406.4, joint=joint)
-    assert d.joint_reserve_x == 0.0
-
-
 def test_joint_reserve_dovetail_is_length_x(config_mod):
     d = _dispenser(config_mod, total_length_mm=406.4)
     assert d.joint_reserve_x == pytest.approx(d.joint.length_x)
@@ -577,16 +582,28 @@ def test_joint_tab_height_default_soda(config_mod):
 def test_guard_slope_too_shallow_for_dovetail(config_mod, stack):
     with pytest.raises(
         ValueError,
-        match=r"^slope too shallow for the dovetail joint; raise --slope-deg "
-              r"or use --lock-style clip$",
+        match=r"^slope too shallow for the dovetail joint; raise --slope-deg$",
     ):
         _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm("22in"),
                    slope_deg=0.5, stack=stack)
 
 
-def test_shallow_slope_ok_for_clip_and_single_piece(config_mod):
-    clip = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm("22in"),
-                      slope_deg=0.5, joint=config_mod.CanJointConfig(style="clip"))
-    assert clip.segment_count > 1
+def test_shallow_slope_ok_for_single_piece(config_mod):
     single = _dispenser(config_mod, total_length_mm=200.0, slope_deg=0.5)
     assert single.segment_count == 1
+
+
+def test_chunky_default_slope_passes_dovetail_guard(config_mod):
+    # User-measured chunky soup (78 x 126) splits at 16in and 22in and the 2 deg
+    # default still leaves room for the dovetail tab + snap detent.
+    from bingrid.cans import PRESETS
+
+    p = PRESETS["chunky"]
+    assert (p.diameter, p.length) == (78.0, 126.0)
+    for length in ("16in", "22in"):
+        d = config_mod.CanDispenserConfig(
+            can_dia=p.diameter, can_length=p.length,
+            total_length_mm=config_mod.parse_length_mm(length),
+        )
+        assert d.segment_count > 1
+        assert d.joint_tab_height >= d.joint.detent_dia
