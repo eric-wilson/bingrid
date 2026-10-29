@@ -82,6 +82,12 @@ OPTIONS = (
         default=None,
     ),
     OptionSpec(
+        "shape", "--shape", OptionType.CHOICE,
+        "bin-aspect preference for fit-count: auto (current), square (prefer "
+        "square), long (prefer elongated)",
+        default="auto", choices=("auto", "square", "long"),
+    ),
+    OptionSpec(
         "fit", "--fit", OptionType.CHOICE,
         "clearance preset: snug (0.25) / normal (0.40) / loose (0.60) mm per "
         "side (default: normal)",
@@ -265,28 +271,63 @@ OPTIONS = (
 )
 
 
-def _bin_size_sequence() -> "list[tuple[int, int]]":
+def _bin_size_sequence(shape: str = "auto") -> "list[tuple[int, int]]":
     """Whole-cell bin sizes to try in fit-count mode, smallest footprint first.
 
-    Ordered by cell count then by the more-square shape, so the generator grows
-    the bin as little as possible before it holds the requested pockets:
-    1x1, 2x1, 1x2, 2x2, 3x2, 2x3, 3x3, ... up to a sane 6x6 ceiling.
+    Ordered by cell COUNT first (so the generator grows the bin as little as
+    possible before it holds the requested pockets), then by an aspect
+    preference WITHIN each cell-count group. ``shape`` only reorders candidates
+    of equal cell count; it never changes which counts are tried or their order:
+
+    * ``auto`` (default) -- the historical order verbatim (count-ascending, then
+      the natural ``gx`` tie order): 1x1, 2x1, 1x2, 2x2, 3x2, 2x3, 3x3, ... up
+      to a sane 6x6 ceiling.
+    * ``square`` -- within each count group, prefer the most-square candidate
+      (ascending ``abs(gx - gy)``), falling back to the ``auto`` tie order.
+    * ``long`` -- within each count group, prefer the most-elongated candidate
+      (descending ``max(gx, gy) / min(gx, gy)``), falling back to the ``auto``
+      tie order.
     """
-    sizes: "list[tuple[int, int]]" = []
+    # The historical, count-ascending candidate order (the 'auto' baseline).
+    base: "list[tuple[int, int]]" = []
+    seen = set()
     for total in range(1, 13):
         for gx in range(1, total + 1):
             if total % gx:
                 continue
             gy = total // gx
-            if gx <= 6 and gy <= 6:
-                sizes.append((gx, gy))
-    # De-duplicate while preserving order (1x1, then 2x1/1x2, 3x1/1x3, 2x2, ...).
-    seen = set()
-    ordered = []
-    for size in sizes:
-        if size not in seen:
-            seen.add(size)
-            ordered.append(size)
+            if gx <= 6 and gy <= 6 and (gx, gy) not in seen:
+                seen.add((gx, gy))
+                base.append((gx, gy))
+
+    if shape == "auto":
+        return base
+
+    # Reorder within each cell-count group, keeping the group order (count
+    # ascending) intact and using the base index as the stable tie-breaker.
+    index = {size: i for i, size in enumerate(base)}
+    groups: "dict[int, list[tuple[int, int]]]" = {}
+    order: "list[int]" = []
+    for gx, gy in base:
+        count = gx * gy
+        if count not in groups:
+            groups[count] = []
+            order.append(count)
+        groups[count].append((gx, gy))
+
+    if shape == "square":
+        def key(size: "tuple[int, int]"):
+            gx, gy = size
+            return (abs(gx - gy), index[size])
+    else:  # "long"
+        def key(size: "tuple[int, int]"):
+            gx, gy = size
+            ratio = max(gx, gy) / min(gx, gy)
+            return (-ratio, index[size])
+
+    ordered: "list[tuple[int, int]]" = []
+    for count in order:
+        ordered.extend(sorted(groups[count], key=key))
     return ordered
 
 
@@ -424,7 +465,7 @@ def _resolve_bin_size(args: Namespace, units_hint: int) -> "tuple[int, int]":
         return (1, 1)
 
     pw, pd = _pocket_footprint(args)
-    for gx, gy in _bin_size_sequence():
+    for gx, gy in _bin_size_sequence(args.shape):
         probe_bin = _make_bin(args, gx, gy, units_hint)
         iw, il = probe_bin.inner_width, probe_bin.inner_length
         # The bin "holds them" only when the pockets physically fit the interior

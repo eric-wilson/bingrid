@@ -78,6 +78,36 @@ def test_explicit_units_overrides_auto_fit(app_mod):
     assert cfg.bin.height_units == 4
 
 
+# --- --shape reaches the battery config path -------------------------------
+
+def test_shape_default_is_auto(app_mod):
+    args = _parse(app_mod, ["--type", "AA"])
+    assert args.shape == "auto"
+
+
+def test_shape_flag_reaches_battery_config(app_mod):
+    """--shape square/long reorder the fit-count pick on the battery path.
+
+    D is a round 34.2 mm cell, so exactly one pocket fits per cell; --count 4
+    needs a 4-cell bin, and the aspect preference chooses among the equal-cell-
+    count candidates (1,4)/(2,2)/(4,1): square -> (2,2), long -> (1,4).
+    """
+    square = _parse(app_mod, ["--type", "D", "--count", "4",
+                              "--shape", "square"])
+    long_ = _parse(app_mod, ["--type", "D", "--count", "4", "--shape", "long"])
+    cfg_square = _battery_spec().build_config(square)
+    cfg_long = _battery_spec().build_config(long_)
+    assert (cfg_square.bin.grid_x, cfg_square.bin.grid_y) == (2, 2)
+    assert (cfg_long.bin.grid_x, cfg_long.bin.grid_y) == (1, 4)
+
+
+def test_shape_is_inherited_option():
+    spec = _battery_spec().SPEC
+    opt = next(o for o in spec.options if o.dest == "shape")
+    assert opt.default == "auto"
+    assert opt.choices == ("auto", "square", "long")
+
+
 # --- naming ----------------------------------------------------------------
 
 def test_battery_default_name(app_mod, gridfinity, tmp_path):

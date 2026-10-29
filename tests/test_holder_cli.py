@@ -132,6 +132,75 @@ def test_explicit_units_wins(app_mod):
     assert cfg.bin.height_units == 4
 
 
+# --- --shape aspect-aware fit-count selection ------------------------------
+
+# A round item big enough that exactly one pocket fits per cell (pocket dia
+# 30.8 mm in a 39.1 mm 1x1 interior), so --count 4 needs a 4-cell bin. The
+# count-4 candidate group is (1,4), (2,2), (4,1); the aspect preference chooses
+# among those equal-cell-count sizes.
+_SHAPE_ITEM = ["--pocket-shape", "round", "--item-dia", "30"]
+
+
+def test_shape_default_is_auto(app_mod):
+    args = _parse(app_mod, [])
+    assert args.shape == "auto"
+
+
+def test_shape_auto_picks_historical_order(app_mod):
+    """auto reproduces the pre-change order: the (1,4) candidate wins."""
+    args = _parse(app_mod, [*_SHAPE_ITEM, "--count", "4", "--shape", "auto"])
+    cfg = _holder_spec().build_config(args)
+    assert (cfg.bin.grid_x, cfg.bin.grid_y) == (1, 4)
+
+
+def test_shape_square_prefers_most_square(app_mod):
+    """square picks min|gx-gy| among the 4-cell candidates: (2,2)."""
+    args = _parse(app_mod, [*_SHAPE_ITEM, "--count", "4", "--shape", "square"])
+    cfg = _holder_spec().build_config(args)
+    assert (cfg.bin.grid_x, cfg.bin.grid_y) == (2, 2)
+
+
+def test_shape_long_prefers_most_elongated(app_mod):
+    """long picks the most-elongated 4-cell candidate: (1,4)."""
+    args = _parse(app_mod, [*_SHAPE_ITEM, "--count", "4", "--shape", "long"])
+    cfg = _holder_spec().build_config(args)
+    assert (cfg.bin.grid_x, cfg.bin.grid_y) == (1, 4)
+    gx, gy = cfg.bin.grid_x, cfg.bin.grid_y
+    assert max(gx, gy) / min(gx, gy) == pytest.approx(4.0)
+
+
+def test_shape_ignored_when_size_pinned(app_mod):
+    """--x/--y pin the size; --shape must not change it."""
+    auto = _parse(app_mod, [*_SHAPE_ITEM, "--x", "2", "--y", "2",
+                            "--shape", "auto"])
+    long_ = _parse(app_mod, [*_SHAPE_ITEM, "--x", "2", "--y", "2",
+                             "--shape", "long"])
+    cfg_auto = _holder_spec().build_config(auto)
+    cfg_long = _holder_spec().build_config(long_)
+    assert (cfg_auto.bin.grid_x, cfg_auto.bin.grid_y) == (2, 2)
+    assert (cfg_long.bin.grid_x, cfg_long.bin.grid_y) == (2, 2)
+
+
+def test_shape_ignored_when_rows_cols_given(app_mod):
+    """Explicit --rows/--cols request a whole block; --shape must not change it."""
+    square = _parse(app_mod, [*_SHAPE_ITEM, "--rows", "2", "--cols", "2",
+                              "--shape", "square"])
+    long_ = _parse(app_mod, [*_SHAPE_ITEM, "--rows", "2", "--cols", "2",
+                             "--shape", "long"])
+    cfg_square = _holder_spec().build_config(square)
+    cfg_long = _holder_spec().build_config(long_)
+    assert (cfg_square.bin.grid_x, cfg_square.bin.grid_y) == \
+        (cfg_long.bin.grid_x, cfg_long.bin.grid_y)
+
+
+def test_shape_option_is_choice_with_auto_default():
+    spec = _holder_spec().SPEC
+    opt = _opt(spec, "shape")
+    assert opt.flag == "--shape"
+    assert opt.default == "auto"
+    assert opt.choices == ("auto", "square", "long")
+
+
 # --- verbatim default/help lift + registration -----------------------------
 
 def _opt(spec, dest):
