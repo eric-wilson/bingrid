@@ -33,6 +33,8 @@ from ...config import (
     ConnectorConfig,
     PlateConfig,
     parse_length_mm,
+    parse_scale,
+    scaled_can_config,
 )
 from ...exporter import ModelExporter
 from ...geometry import CanDispenser, SegmentSpec
@@ -94,6 +96,12 @@ OPTIONS = (
         "side-wall cutout pattern: honeycomb hex (default), vertical slots, "
         "or solid full walls",
         default="hex", choices=("hex", "slots", "solid"),
+    ),
+    OptionSpec(
+        "scale", "--scale", OptionType.STR,
+        "working-miniature scale, 0 < S <= 1 (e.g. 0.25 or 1/4); layout stays "
+        "full-size (default: 1)",
+        default="1",
     ),
     OptionSpec(
         "stack", "--no-stack", OptionType.BOOL,
@@ -180,8 +188,10 @@ def build_config(args: Namespace) -> CanDispenserConfig:
         ),
     )
 
-    # 5. Construct the frozen config (invariant failures -> ValueError -> exit 2).
-    return CanDispenserConfig(
+    # 5. Construct the frozen FULL-SIZE config (invariant failures ->
+    #    ValueError -> exit 2). It owns the layout: segment count, seams,
+    #    capacity and plate checks are decided at full size on the real plate.
+    full = CanDispenserConfig(
         can_dia=can_dia,
         can_length=can_length,
         wall=args.wall,
@@ -195,6 +205,9 @@ def build_config(args: Namespace) -> CanDispenserConfig:
         stack=args.stack,
         gridfinity_base=args.gridfinity_base,
     )
+
+    # 6. --scale: derive the working-miniature geometry config (identity at 1).
+    return scaled_can_config(full, parse_scale(getattr(args, "scale", "1")))
 
 
 def precheck(args: Namespace) -> "str | None":
@@ -222,6 +235,18 @@ def precheck(args: Namespace) -> "str | None":
         _parse_plate(args.plate)
     except ValueError as exc:
         return str(exc)
+
+    # 5. --scale parses; a Gridfinity foot cannot be scaled (it mates a
+    #    full-size 42 mm baseplate).
+    try:
+        scale = parse_scale(getattr(args, "scale", "1"))
+    except ValueError as exc:
+        return str(exc)
+    if scale < 1 and args.gridfinity_base:
+        return (
+            "--gridfinity-base mates a full-size 42 mm baseplate and cannot be "
+            "scaled; drop it or use --scale 1"
+        )
 
     return None
 
@@ -287,16 +312,69 @@ def _recover_type(config: CanDispenserConfig) -> "str | None":
     The dispatcher calls ``summary(config, paths)`` without the namespace, so
     the chosen type is recovered by matching ``can_dia``/``can_length`` against
     ``cans.PRESETS`` (the way ``battery.summary`` matches its footprint).
-    Returns the matching name or ``None`` for a custom can.
+    Returns the matching name or ``None`` for a custom can. A scaled config
+    is matched through its full-size ``layout``.
     """
+    layout = getattr(config, "layout", None) or config
     for name, preset in cans.PRESETS.items():
-        if (config.can_dia == preset.diameter
-                and config.can_length == preset.length):
+        if (layout.can_dia == preset.diameter
+                and layout.can_length == preset.length):
             return name
     return None
 
 
+def scale_label(scale: float) -> str:
+    """``1/4-scale`` when 1/S is (within 1e-9) an integer, else ``0.3x-scale``."""
+    inv = 1.0 / scale
+    if abs(inv - round(inv)) < 1e-9:
+        return f"1/{int(round(inv))}-scale"
+    return f"{scale:.4g}x-scale"
+
+
+def _scaled_summary(config, paths: "list[Path]") -> str:
+    """Summary for a working miniature (S < 1). Layout facts (type, length,
+    piece count, capacity) come from the full-size ``layout``; printed facts
+    from the scaled config."""
+    layout = config.layout
+    type_name = _recover_type(config)
+    head = type_name if type_name else "custom"
+    label = scale_label(config.scale)
+    n = config.segment_count
+    split = n > 1
+    joint_desc = "dovetail (snap-detent)" if split else "none (single piece)"
+    pieces = "pieces" if n != 1 else "piece"
+    lines = [
+        f"Built can dispenser: {head} "
+        f"(dia {layout.can_dia:g} x len {layout.can_length:g} mm) -- "
+        f"{label} prototype",
+        f"  {label} prototype of a {layout.total_length:.1f} mm shelf, {n} "
+        f"{pieces} as at full size (layout computed at full size)",
+        f"  full size: {n} segments @ {layout.seg_length:.1f} mm, capacity "
+        f"{layout.capacity} cans; printed: {n} segments @ "
+        f"{config.seg_length:.1f} mm, height {config.shelf_height:.1f} mm, "
+        f"lane holds {config.capacity} test cans of dia {config.can_dia:g} mm "
+        f"(clearances full-size)",
+        f"  slope {config.slope_deg:g} deg (unchanged by scale), side pattern "
+        f"{config.side_pattern}, joint: {joint_desc}, "
+        f"stack: {'on' if config.stack else 'off'}, "
+        f"gridfinity base: {'on' if config.gridfinity_base else 'off'}",
+    ]
+    if config.adjustments:
+        lines.append("  printable minimums applied:")
+        lines += [f"    {item}" for item in config.adjustments]
+    else:
+        lines.append("  printable minimums applied: none")
+    lines.append(
+        f"  clearances kept full-size: {config.clearance:.2f} mm "
+        f"(fit {config.fit}: lane, dovetail, stack recess)"
+    )
+    lines += [f"  wrote {path}" for path in paths]
+    return "\n".join(lines)
+
+
 def summary(config: CanDispenserConfig, paths: "list[Path]") -> str:
+    if getattr(config, "layout", None) is not None:
+        return _scaled_summary(config, paths)
     type_name = _recover_type(config)
     head = type_name if type_name else "custom"
     n = config.segment_count

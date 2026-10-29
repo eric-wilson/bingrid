@@ -27,7 +27,14 @@ from .config import (
     ConnectorConfig,
     GridConfig,
     HolderConfig,
+    PATTERN_CELL,
+    PATTERN_WALL,
+    STACK_INSET,
     Plane,
+    floor_top_z,
+    hex_cell_centers,
+    side_pattern_field,
+    slot_cell_spans,
 )
 
 
@@ -1293,11 +1300,11 @@ class GridfinityBin:
 # =========================================================================
 
 
-# Side-wall cutout pattern library constants (NOT CLI flags in v1): the cell
-# flat-to-flat (hex) / slot width and the solid web between cells. PATTERN_WALL
-# is a fixed library constant -- it does NOT track --wall.
-PATTERN_CELL = 12.0
-PATTERN_WALL = 2.0
+# Side-wall cutout pattern library constants (NOT CLI flags in v1):
+# PATTERN_CELL / PATTERN_WALL / STACK_INSET now live in config.py (re-imported
+# above) so the CadQuery-free --scale factory can read them; the features read
+# the per-config values (config.pattern_cell / pattern_wall / pattern_web /
+# stack_inset), which equal these constants on a full-size config.
 
 
 @dataclass(frozen=True)
@@ -1360,10 +1367,7 @@ def _floor_top_z(
     on a flat shelf. This is the single datum the floor, channel, lip, pattern
     and joint features all read.
     """
-    return (
-        config.bottom_z + config.floor_slab + segment.floor_base_z
-        + x * math.tan(math.radians(config.slope_deg))
-    )
+    return floor_top_z(config, segment.floor_base_z, x)
 
 
 def _channel_top_z(config: CanDispenserConfig) -> float:
@@ -1554,9 +1558,11 @@ class SidePatternFeature(DispenserFeature):
     """Cut the hex / slots pattern into the two long side walls.
 
     Removes material only from the interior FIELD of each side wall (the two
-    long ``+Y`` / ``-Y`` walls, running along X), keeping a ``PATTERN_WALL``
-    solid border frame (top rail, bottom rail, both X edges) and the structural
-    corners/rails intact. Cells are ``PATTERN_CELL``. Self-skips entirely when
+    long ``+Y`` / ``-Y`` walls, running along X), keeping a
+    ``config.pattern_wall`` solid border frame (top rail, bottom rail, both X
+    edges) and the structural corners/rails intact. Cells are
+    ``config.pattern_cell`` on a ``config.pattern_web`` lattice step (the
+    ``PATTERN_CELL`` / ``PATTERN_WALL`` constants at full size). Self-skips entirely when
     ``side_pattern == "solid"`` (no cut).
     """
 
@@ -1568,25 +1574,18 @@ class SidePatternFeature(DispenserFeature):
     ) -> cq.Workplane:
         if config.side_pattern == "solid":
             return model
-        length = segment.length
-        # Interior field, inset PATTERN_WALL from every edge of the side wall.
+        # Interior field, inset pattern_wall from every edge of the side wall.
         # The tools span the full width in Y, so the field is bounded by the
         # lane void on both sides: the bottom FOLLOWS the sloped floor (no cell
-        # dips below the local floor top + PATTERN_WALL, so the solid floor --
+        # dips below the local floor top + pattern_wall, so the solid floor --
         # the rolling surface -- is never cut) and the top never rises past the
         # underside of the top rail (so the rail / stack land is never cut).
-        field_x0 = PATTERN_WALL
-        field_x1 = length - PATTERN_WALL
-        field_z1 = min(
-            config.bottom_z + config.shelf_height - PATTERN_WALL,
-            _channel_top_z(config),
-        )
-
-        def floor_at(x: float) -> float:
-            return _floor_top_z(config, segment, x) + PATTERN_WALL
-
-        if field_x1 - field_x0 <= 0 or field_z1 - floor_at(field_x0) <= 0:
+        # The field math is the pure config.side_pattern_field (shared with the
+        # --scale solid-fallback check).
+        field = side_pattern_field(config, segment.length, segment.floor_base_z)
+        if field is None:
             return model
+        field_x0, field_x1, field_z1, floor_at = field
         # Cut depth punches both side walls (over-cut beyond the full width).
         y_depth = config.outer_width + 2.0
         tools = self._pattern_tools(
@@ -1605,9 +1604,10 @@ class SidePatternFeature(DispenserFeature):
         z1: float,
         y_depth: float,
     ) -> "List[cq.Workplane]":
+        cell, web = config.pattern_cell, config.pattern_web
         if config.side_pattern == "slots":
-            return self._slot_tools(x0, x1, floor_at, z1, y_depth)
-        return self._hex_tools(x0, x1, floor_at, z1, y_depth)
+            return self._slot_tools(x0, x1, floor_at, z1, y_depth, cell, web)
+        return self._hex_tools(x0, x1, floor_at, z1, y_depth, cell, web)
 
     @staticmethod
     def _slot_tools(
@@ -1616,6 +1616,8 @@ class SidePatternFeature(DispenserFeature):
         floor_at: "Callable[[float], float]",
         z1: float,
         y_depth: float,
+        cell: float = PATTERN_CELL,
+        web: float = PATTERN_WALL,
     ) -> "List[cq.Workplane]":
         """Vertical rounded-rect slots, ``PATTERN_CELL`` wide on a
         ``PATTERN_CELL + PATTERN_WALL`` step, from the local floor border
@@ -1626,17 +1628,10 @@ class SidePatternFeature(DispenserFeature):
         rect filleted to ``r - 1e-6``; that near-full fillet leaves a ~1e-6 mm
         flat sliver which tessellates into a broken, non-watertight mesh."""
         tools: "List[cq.Workplane]" = []
-        step = PATTERN_CELL + PATTERN_WALL
-        x = x0 + PATTERN_CELL / 2.0
-        while x + PATTERN_CELL / 2.0 <= x1:
-            z0 = floor_at(x + PATTERN_CELL / 2.0)
-            slot_h = z1 - z0
-            if slot_h <= PATTERN_CELL:
-                x += step
-                continue
+        for x, z0, slot_h in slot_cell_spans(x0, x1, floor_at, z1, cell, web):
             slot = (
                 cq.Workplane("XZ")
-                .slot2D(slot_h, PATTERN_CELL, angle=90)
+                .slot2D(slot_h, cell, angle=90)
                 .extrude(y_depth)
                 # The XZ-plane extrude grows toward -Y, so recenter by +y_depth/2
                 # to span y = [-y_depth/2, +y_depth/2] (centered on 0) and punch
@@ -1646,7 +1641,6 @@ class SidePatternFeature(DispenserFeature):
                 )
             )
             tools.append(slot)
-            x += step
         return tools
 
     @staticmethod
@@ -1656,6 +1650,8 @@ class SidePatternFeature(DispenserFeature):
         floor_at: "Callable[[float], float]",
         z1: float,
         y_depth: float,
+        cell: float = PATTERN_CELL,
+        web: float = PATTERN_WALL,
     ) -> "List[cq.Workplane]":
         """A honeycomb of hexagonal holes tiling the interior field, offset row
         to row, each ``PATTERN_CELL`` flat-to-flat with a ``PATTERN_WALL`` web.
@@ -1664,33 +1660,18 @@ class SidePatternFeature(DispenserFeature):
         (the higher side of the ramp) is skipped, so the honeycomb steps up
         with the slope and never reaches the floor."""
         tools: "List[cq.Workplane]" = []
-        flat = PATTERN_CELL                     # flat-to-flat
-        circ = flat / math.cos(math.radians(30))  # circumradius diameter basis
-        col_step = flat + PATTERN_WALL
-        row_step = (circ * 0.75) + PATTERN_WALL * 0.75
-        r = circ / 2.0
-        row = 0
-        z = floor_at(x0) + r
-        while z + r <= z1:
-            x_off = (col_step / 2.0) if (row % 2) else 0.0
-            x = x0 + r + x_off
-            while x + flat / 2.0 <= x1:
-                if z - r < floor_at(x + r):
-                    x += col_step
-                    continue
-                hexa = (
-                    cq.Workplane("XZ")
-                    .polygon(6, circ)
-                    .extrude(y_depth)
-                    # The XZ-plane extrude grows toward -Y; recenter by
-                    # +y_depth/2 so the tool spans y = [-y_depth/2, +y_depth/2]
-                    # (centered on 0) and punches BOTH side walls.
-                    .translate((x, y_depth / 2.0, z))
-                )
-                tools.append(hexa)
-                x += col_step
-            row += 1
-            z += row_step
+        circ = cell / math.cos(math.radians(30))  # circumradius diameter basis
+        for x, z in hex_cell_centers(x0, x1, floor_at, z1, cell, web):
+            hexa = (
+                cq.Workplane("XZ")
+                .polygon(6, circ)
+                .extrude(y_depth)
+                # The XZ-plane extrude grows toward -Y; recenter by
+                # +y_depth/2 so the tool spans y = [-y_depth/2, +y_depth/2]
+                # (centered on 0) and punches BOTH side walls.
+                .translate((x, y_depth / 2.0, z))
+            )
+            tools.append(hexa)
         return tools
 
 
@@ -1868,7 +1849,8 @@ class StackInterfaceFeature(DispenserFeature):
     Self-skips when ``stack`` is off.
     """
 
-    INSET = 4.0    # per-side inset of the lug ring from the shell edge, mm
+    INSET = STACK_INSET  # full-size per-side lug-ring inset, mm; features
+                         # read config.stack_inset (scaled for --scale)
 
     def apply(
         self,
@@ -1880,8 +1862,9 @@ class StackInterfaceFeature(DispenserFeature):
             return model
         length = segment.length
         x0 = self.front_inset(config, segment)
-        lug_x = max(length - x0 - self.INSET, 1.0)
-        lug_y = max(config.outer_width - 2 * self.INSET, 1.0)
+        inset = config.stack_inset
+        lug_x = max(length - x0 - inset, 1.0)
+        lug_y = max(config.outer_width - 2 * inset, 1.0)
         top_z = config.bottom_z + config.shelf_height
         bottom_z = config.bottom_z
         # Registration lip proud of the top face (helps the recess above seat).
@@ -1931,8 +1914,8 @@ class StackInterfaceFeature(DispenserFeature):
         """
         if segment.female_neg:
             tab_reach = config.joint.connector.depth + config.joint.detent_depth
-            return max(cls.INSET, tab_reach + config.clearance)
-        return cls.INSET
+            return max(config.stack_inset, tab_reach + config.clearance)
+        return config.stack_inset
 
 
 class GridfinityBaseFeature(DispenserFeature):

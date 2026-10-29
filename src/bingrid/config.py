@@ -1689,6 +1689,26 @@ class CanDispenserConfig:
         return min(STACK_LIP_MAX, self.wall) if self.stack else 0.0
 
     @property
+    def stack_inset(self) -> float:
+        """Per-side inset of the stack lug ring from the shell edge, mm."""
+        return STACK_INSET
+
+    @property
+    def pattern_cell(self) -> float:
+        """Side-pattern cell size (hex flat-to-flat / slot width), mm."""
+        return PATTERN_CELL
+
+    @property
+    def pattern_wall(self) -> float:
+        """Solid border frame kept around the side-pattern field, mm."""
+        return PATTERN_WALL
+
+    @property
+    def pattern_web(self) -> float:
+        """Lattice step input between side-pattern cells, mm."""
+        return PATTERN_WALL
+
+    @property
     def stack_recess(self) -> float:
         """Depth of the bottom-face recess the lip below seats in, mm =
         stack_lip + clearance (so a stacked shelf rests on its full bottom
@@ -1850,3 +1870,490 @@ class CanDispenserConfig:
             height_units=1,
             pitch=42.0,
         )
+
+
+# ---------------------------------------------------------------------------
+# Side-pattern / stack library constants (moved from geometry.py; same values)
+# ---------------------------------------------------------------------------
+
+# Side-wall cutout pattern: cell flat-to-flat (hex) / slot width, and the solid
+# border/web. PATTERN_WALL is a fixed library constant -- it does NOT track
+# --wall. STACK_INSET is the per-side inset of the stack lug ring.
+PATTERN_CELL = 12.0
+PATTERN_WALL = 2.0
+STACK_INSET = 4.0
+
+# ---------------------------------------------------------------------------
+# Working-miniature (--scale) printable minimums, mm. See can-storage.md
+# "Scaled prototypes (--scale)". MIN_PRINT_WALL is 2 x a 0.4 mm nozzle.
+# ---------------------------------------------------------------------------
+
+MIN_PRINT_WALL = 0.8
+MIN_FRONT_LIP = 1.5
+MIN_STACK_LIP = 0.8
+MIN_PATTERN_CELL = 3.0
+MIN_DOVETAIL_WIDTH = 6.0
+MIN_DOVETAIL_DEPTH = 2.0
+MIN_DOVETAIL_FLARE = 1.0
+MIN_DETENT_DIA = 1.5
+MIN_DETENT_DEPTH = 0.4
+
+_SCALE_DECIMAL_RE = re.compile(r"^\d*\.?\d+$")
+_SCALE_FRACTION_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)$")
+
+
+def _scale_error(text: object) -> ValueError:
+    return ValueError(
+        "--scale: must be a number or fraction in (0, 1], e.g. 0.25 or 1/4 "
+        f"(got '{text}')"
+    )
+
+
+def _significant_digits(decimal: str) -> int:
+    """Count significant digits of a plain decimal string: drop the '.',
+    strip leading zeros, strip trailing zeros after the decimal point."""
+    digits = decimal.replace(".", "").lstrip("0")
+    if "." in decimal:
+        digits = digits.rstrip("0")
+    return len(digits)
+
+
+def parse_scale(text: "str | float") -> float:
+    """Parse ``--scale`` to a float in (0, 1].
+
+    Accepts a plain decimal (``0.25``, at most 4 significant digits so the file
+    tag is exact) or a fraction (``1/4``). Rejects 0, negatives, values above 1,
+    a zero denominator, nan / inf, junk, and a value below 1 that rounds to 1
+    at 4 significant digits.
+    """
+    if isinstance(text, bool):
+        raise _scale_error(text)
+    if isinstance(text, (int, float)):
+        value = float(text)
+    else:
+        raw = str(text).strip()
+        frac = _SCALE_FRACTION_RE.match(raw)
+        if frac is not None:
+            den = float(frac.group(2))
+            if den == 0:
+                raise _scale_error(text)
+            value = float(frac.group(1)) / den
+        elif _SCALE_DECIMAL_RE.match(raw):
+            if _significant_digits(raw) > 4:
+                raise ValueError(
+                    "--scale: use at most 4 significant digits, or a fraction "
+                    "like 1/3"
+                )
+            value = float(raw)
+        else:
+            raise _scale_error(text)
+    if not math.isfinite(value) or not 0 < value <= 1:
+        raise _scale_error(text)
+    if value < 1 and f"{value:.4g}" == "1":
+        raise _scale_error(text)
+    return value
+
+
+def floor_top_z(cfg: CanDispenserConfig, floor_base_z: float, x: float) -> float:
+    """Sloped floor-top elevation at local ``x`` of a segment whose
+    continuous-ramp offset is ``floor_base_z``, mm (see geometry._floor_top_z)."""
+    return (
+        cfg.bottom_z + cfg.floor_slab + floor_base_z
+        + x * math.tan(math.radians(cfg.slope_deg))
+    )
+
+
+def side_pattern_field(cfg: CanDispenserConfig, length: float,
+                       floor_base_z: float):
+    """The side-pattern interior field of one segment, or ``None`` if empty.
+
+    Returns ``(x0, x1, z1, floor_at)``: the field is inset ``pattern_wall``
+    from every edge of the side wall, its bottom follows the sloped floor
+    (``floor_at(x)``) and its top never rises past the underside of the top
+    rail. The single source both the geometry and the --scale fallback use.
+    """
+    border = cfg.pattern_wall
+    x0 = border
+    x1 = length - border
+    z1 = min(
+        cfg.bottom_z + cfg.shelf_height - border,
+        cfg.bottom_z + cfg.shelf_height - cfg.top_rail,
+    )
+
+    def floor_at(x: float) -> float:
+        return floor_top_z(cfg, floor_base_z, x) + border
+
+    if x1 - x0 <= 0 or z1 - floor_at(x0) <= 0:
+        return None
+    return x0, x1, z1, floor_at
+
+
+def hex_cell_centers(x0, x1, floor_at, z1, cell, web) -> "list[tuple[float, float]]":
+    """(x, z) centers of the honeycomb hexes (vertex on X, ``cell``
+    flat-to-flat) tiling the field. Anchored on the lowest floor border; a cell
+    whose bottom would dip below ``floor_at`` at its back edge is skipped, so
+    the honeycomb steps up with the slope and never reaches the floor."""
+    centers = []
+    flat = cell
+    circ = flat / math.cos(math.radians(30))
+    col_step = flat + web
+    row_step = (circ * 0.75) + web * 0.75
+    r = circ / 2.0
+    row = 0
+    z = floor_at(x0) + r
+    while z + r <= z1:
+        x_off = (col_step / 2.0) if (row % 2) else 0.0
+        x = x0 + r + x_off
+        while x + flat / 2.0 <= x1:
+            if z - r < floor_at(x + r):
+                x += col_step
+                continue
+            centers.append((x, z))
+            x += col_step
+        row += 1
+        z += row_step
+    return centers
+
+
+def slot_cell_spans(x0, x1, floor_at, z1, cell, web) -> "list[tuple[float, float, float]]":
+    """(x, z0, height) of each vertical stadium slot, ``cell`` wide on a
+    ``cell + web`` step, from the local floor border up to the top border.
+    Slots too short to be a stadium are skipped."""
+    spans = []
+    step = cell + web
+    x = x0 + cell / 2.0
+    while x + cell / 2.0 <= x1:
+        z0 = floor_at(x + cell / 2.0)
+        slot_h = z1 - z0
+        if slot_h <= cell:
+            x += step
+            continue
+        spans.append((x, z0, slot_h))
+        x += step
+    return spans
+
+
+def _hexagon(cx: float, cz: float, cell: float) -> "list[tuple[float, float]]":
+    """Vertices of the vertex-on-X hex the geometry cuts (cq polygon(6, circ))."""
+    r = cell / math.cos(math.radians(30)) / 2.0
+    return [
+        (cx + r * math.cos(math.radians(60 * i)),
+         cz + r * math.sin(math.radians(60 * i)))
+        for i in range(6)
+    ]
+
+
+def _point_segment_distance(p, a, b) -> float:
+    ax, az = a
+    bx, bz = b
+    px, pz = p
+    dx, dz = bx - ax, bz - az
+    t = ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz)
+    t = max(0.0, min(1.0, t))
+    return math.hypot(px - (ax + t * dx), pz - (az + t * dz))
+
+
+def _inside_convex(p, poly) -> bool:
+    """True if ``p`` is strictly inside the counter-clockwise convex ``poly``."""
+    n = len(poly)
+    for i in range(n):
+        ax, az = poly[i]
+        bx, bz = poly[(i + 1) % n]
+        if (bx - ax) * (p[1] - az) - (bz - az) * (p[0] - ax) <= 0:
+            return False
+    return True
+
+
+def _convex_distance(pa, pb) -> float:
+    """Minimum distance between two convex polygons (0 if they overlap)."""
+    if any(_inside_convex(p, pb) for p in pa) or any(
+        _inside_convex(p, pa) for p in pb
+    ):
+        return 0.0
+    best = math.inf
+    for poly, other in ((pa, pb), (pb, pa)):
+        n = len(other)
+        for p in poly:
+            for i in range(n):
+                best = min(
+                    best, _point_segment_distance(p, other[i], other[(i + 1) % n])
+                )
+    return best
+
+
+def hex_min_gap(cell: float, web: float) -> float:
+    """Thinnest solid rib between neighbouring hexes of the lattice built by
+    :func:`hex_cell_centers` (same-row and diagonal neighbours), mm."""
+    flat = cell
+    circ = flat / math.cos(math.radians(30))
+    col_step = flat + web
+    row_step = (circ * 0.75) + web * 0.75
+    origin = _hexagon(0.0, 0.0, cell)
+    return min(
+        _convex_distance(origin, _hexagon(col_step, 0.0, cell)),
+        _convex_distance(origin, _hexagon(col_step / 2.0, row_step, cell)),
+    )
+
+
+def hex_web_for(cell: float, start: float = MIN_PRINT_WALL,
+                min_gap: float = MIN_PRINT_WALL) -> float:
+    """Smallest lattice web input (>= ``start``, 0.01 mm steps, capped at
+    ``cell``) whose measured rib :func:`hex_min_gap` is >= ``min_gap``."""
+    k = 0
+    while True:
+        web = round(start + 0.01 * k, 2)
+        if web >= cell:
+            return cell
+        if hex_min_gap(cell, web) >= min_gap - 1e-9:
+            return web
+        k += 1
+
+
+def side_pattern_cell_count(cfg: CanDispenserConfig, index: int) -> int:
+    """Cells the side pattern actually cuts on segment ``index`` (0 when the
+    field is empty or the pattern is solid), using the geometry's own
+    placement helpers."""
+    if cfg.side_pattern == "solid":
+        return 0
+    field = side_pattern_field(cfg, cfg.seg_length, index * cfg.slope_rise_x)
+    if field is None:
+        return 0
+    x0, x1, z1, floor_at = field
+    if cfg.side_pattern == "slots":
+        return len(slot_cell_spans(x0, x1, floor_at, z1, cfg.pattern_cell,
+                                   cfg.pattern_web))
+    return len(hex_cell_centers(x0, x1, floor_at, z1, cfg.pattern_cell,
+                                cfg.pattern_web))
+
+
+def _mm(v: float) -> str:
+    """Compact mm formatting for adjustment strings: 0.50 -> '0.5', 2 -> '2'."""
+    return f"{v:.2f}".rstrip("0").rstrip(".")
+
+
+@dataclass(frozen=True)
+class ScaledCanDispenserConfig(CanDispenserConfig):
+    """A working-miniature geometry config derived from a full-size layout.
+
+    Built only by :func:`scaled_can_config`. Every dimension is the full-size
+    value x ``scale`` with printable minimums applied; fit clearances stay
+    full-size. ``segment_count`` / ``seg_length`` are pinned to the full-size
+    ``layout`` (the real shelf's segmentation on the real plate), so the
+    miniature has the same number of pieces. The inherited guards re-run at the
+    scaled dimensions.
+    """
+
+    scale: float = 1.0
+    layout: "CanDispenserConfig | None" = None
+    front_lip_mm: float = 0.0
+    stack_lip_mm: float = 0.0
+    pattern_cell_mm: float = PATTERN_CELL
+    pattern_wall_mm: float = PATTERN_WALL
+    pattern_web_mm: float = PATTERN_WALL
+    stack_inset_mm: float = STACK_INSET
+    adjustments: "tuple[str, ...]" = ()
+
+    def __post_init__(self) -> None:
+        if self.layout is None:
+            raise ValueError("ScaledCanDispenserConfig needs its full-size layout")
+        super().__post_init__()  # inherited guards first (tab guard wins)
+        # The joint exists only on a split shelf; a single piece has no dovetail.
+        if (self.segment_count > 1
+                and self.joint.connector.inner_width + 2 * MIN_PRINT_WALL
+                > self.outer_width + 1e-9):
+            raise ValueError("dovetail joint does not fit the scaled cross-section")
+
+    @property
+    def segment_count(self) -> int:
+        return self.layout.segment_count
+
+    @property
+    def seg_length(self) -> float:
+        return self.layout.seg_length * self.scale
+
+    @property
+    def front_lip_z(self) -> float:
+        return self.front_lip_mm
+
+    @property
+    def stack_lip(self) -> float:
+        return self.stack_lip_mm if self.stack else 0.0
+
+    @property
+    def pattern_cell(self) -> float:
+        return self.pattern_cell_mm
+
+    @property
+    def pattern_wall(self) -> float:
+        return self.pattern_wall_mm
+
+    @property
+    def pattern_web(self) -> float:
+        return self.pattern_web_mm
+
+    @property
+    def stack_inset(self) -> float:
+        return self.stack_inset_mm
+
+
+_GRIDFINITY_SCALE_ERROR = (
+    "--gridfinity-base mates a full-size 42 mm baseplate and cannot be scaled; "
+    "drop it or use --scale 1"
+)
+
+
+def scaled_can_config(full: CanDispenserConfig, scale: float) -> CanDispenserConfig:
+    """Derive the working-miniature geometry config from the full-size one.
+
+    ``scale == 1`` returns ``full`` itself (unchanged full-size behaviour).
+    Otherwise every dimension is x ``scale``, printable minimums are applied
+    (each one recorded in ``adjustments``), clearances stay full-size, and the
+    segmentation is pinned to ``full``. A side pattern that fits 0 cells on any
+    segment falls back to solid for the whole shelf (reported). A guard that
+    still fails raises ``ValueError("--scale S: ...; or raise --scale")``.
+    """
+    if scale == 1.0:
+        return full
+    if not 0 < scale < 1:
+        raise ValueError("--scale must be in (0, 1]")
+    if full.gridfinity_base:
+        raise ValueError(_GRIDFINITY_SCALE_ERROR)
+    try:
+        return _build_scaled(full, scale)
+    except ValueError as exc:
+        msg = str(exc)
+        if not full.stack and "slope too shallow" in msg:
+            msg += (
+                "; or keep stacking on (its recess thickens the joint slab), "
+                "or use --fit snug"
+            )
+        raise ValueError(f"--scale {scale:g}: {msg}; or raise --scale") from exc
+
+
+def _build_scaled(full: CanDispenserConfig, s: float) -> CanDispenserConfig:
+    import dataclasses
+
+    adj: "list[str]" = []
+    split = full.segment_count > 1
+
+    def clamp(name, scaled, minimum, why, record=True):
+        value = max(scaled, minimum)
+        if record and value > scaled + 1e-9:
+            adj.append(f"{name} {_mm(scaled)} -> {_mm(value)} mm ({why})")
+        return value
+
+    clearance = full.clearance
+    can_dia = full.can_dia * s
+    can_length = full.can_length * s
+    wall = clamp("wall", full.wall * s, MIN_PRINT_WALL, "MIN_PRINT_WALL")
+
+    # Front lip: raised to MIN_FRONT_LIP, but the can-radius cap wins (a taller
+    # lip would trap the can).
+    lip_scaled = full.front_lip_z * s
+    lip_cap = can_dia * LIP_MAX_FRACTION
+    front_lip = max(lip_scaled, MIN_FRONT_LIP)
+    if front_lip > lip_cap:
+        front_lip = lip_cap
+        if front_lip > lip_scaled + 1e-9:
+            adj.append(
+                f"front lip {_mm(lip_scaled)} -> {_mm(front_lip)} mm "
+                f"(MIN_FRONT_LIP {_mm(MIN_FRONT_LIP)}, capped at can radius)"
+            )
+    elif front_lip > lip_scaled + 1e-9:
+        adj.append(
+            f"front lip {_mm(lip_scaled)} -> {_mm(front_lip)} mm (MIN_FRONT_LIP)"
+        )
+
+    # Stack lip + lug-ring inset (keeps a >= MIN_PRINT_WALL flat bearing strip
+    # past the wall and the recess clearance).
+    stack_lip = clamp("stack lip", full.stack_lip * s, MIN_STACK_LIP,
+                      "MIN_STACK_LIP", record=full.stack)
+    stack_inset = clamp("stack inset", full.stack_inset * s,
+                        wall + clearance + MIN_PRINT_WALL,
+                        "wall + clearance + MIN_PRINT_WALL", record=full.stack)
+
+    # Side pattern: coarsen the cells / thicken the ribs to printable sizes.
+    pattern = full.side_pattern
+    patterned = pattern != "solid"
+    cell = clamp("pattern cell", full.pattern_cell * s, MIN_PATTERN_CELL,
+                 "MIN_PATTERN_CELL", record=patterned)
+    border = clamp("pattern border", full.pattern_wall * s, MIN_PRINT_WALL,
+                   "MIN_PRINT_WALL", record=patterned)
+    web_scaled = full.pattern_web * s
+    if pattern == "hex":
+        web = hex_web_for(cell, start=max(web_scaled, MIN_PRINT_WALL))
+        if web > web_scaled + 1e-9:
+            adj.append(
+                f"hex web {_mm(web_scaled)} -> {_mm(web)} mm "
+                "(MIN_PRINT_WALL, measured rib)"
+            )
+    else:
+        web = clamp("slot web", web_scaled, MIN_PRINT_WALL, "MIN_PRINT_WALL",
+                    record=patterned)
+
+    # Dovetail + detent: shrink with S, clamped so the joint still locks.
+    fj = full.joint
+    fc = fj.connector
+    width = clamp("dovetail width", fc.width * s, MIN_DOVETAIL_WIDTH,
+                  "MIN_DOVETAIL_WIDTH", record=split)
+    depth = clamp("dovetail depth", fc.depth * s, MIN_DOVETAIL_DEPTH,
+                  "MIN_DOVETAIL_DEPTH", record=split)
+    flare = clamp("dovetail flare", fc.flare * s, MIN_DOVETAIL_FLARE,
+                  "MIN_DOVETAIL_FLARE", record=split)
+    cap = clamp("joint cap", fj.cap * s, depth + MIN_PRINT_WALL,
+                "dovetail depth + MIN_PRINT_WALL", record=split)
+    detent_dia = clamp("detent dia", fj.detent_dia * s, MIN_DETENT_DIA,
+                       "MIN_DETENT_DIA", record=split)
+    detent_depth = clamp("detent depth", fj.detent_depth * s, MIN_DETENT_DEPTH,
+                         "MIN_DETENT_DEPTH", record=split)
+    joint = CanJointConfig(
+        connector=ConnectorConfig(
+            enabled=fc.enabled, width=width, depth=depth, flare=flare,
+            clearance=fc.clearance,
+        ),
+        cap=cap,
+        detent_dia=detent_dia,
+        detent_depth=detent_depth,
+    )
+
+    cfg = ScaledCanDispenserConfig(
+        can_dia=can_dia,
+        can_length=can_length,
+        wall=wall,
+        fit=full.fit,
+        slope_deg=full.slope_deg,
+        side_pattern=pattern,
+        total_length_mm=full.total_length * s,
+        count=None,
+        plate=full.plate,
+        joint=joint,
+        stack=full.stack,
+        gridfinity_base=full.gridfinity_base,
+        scale=s,
+        layout=full,
+        front_lip_mm=front_lip,
+        stack_lip_mm=stack_lip,
+        pattern_cell_mm=cell,
+        pattern_wall_mm=border,
+        pattern_web_mm=web,
+        stack_inset_mm=stack_inset,
+        adjustments=tuple(adj),
+    )
+
+    # Never silently drop the pattern: count the cells the geometry will
+    # actually cut on every segment; if any segment gets none, switch the whole
+    # shelf to solid (consistent pieces) and report it.
+    if patterned:
+        n = cfg.segment_count
+        for i in range(n):
+            if side_pattern_cell_count(cfg, i) == 0:
+                cfg = dataclasses.replace(
+                    cfg,
+                    side_pattern="solid",
+                    adjustments=cfg.adjustments + (
+                        f"side pattern {pattern} -> solid (segment {i + 1} of "
+                        f"{n} fits 0 cells at cell {_mm(cell)} mm)",
+                    ),
+                )
+                break
+    return cfg

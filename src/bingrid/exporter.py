@@ -121,6 +121,8 @@ class ModelExporter:
         """Reproducible base name for a can dispenser config.
 
         Pattern: ``can_<type-or-custom>_<len>mm`` with optional tags
+        ``_scale<S>`` (a ``--scale`` working miniature; S at 4 significant
+        digits, the type/length are the full-size layout's),
         ``_nostack`` (stacking off), ``_gf`` (gridfinity base on). A 406 mm soda dispenser -> ``can_soda_406mm``; a
         custom 70x120 can -> ``can_70x120_406mm``. Floats use the same
         :func:`_trim` helper the bin/holder names use. The preset name is
@@ -129,6 +131,8 @@ class ModelExporter:
         """
         from . import cans
 
+        scale = getattr(config, "scale", 1.0)
+        config = getattr(config, "layout", None) or config
         type_name = None
         for name, preset in cans.PRESETS.items():
             if (config.can_dia == preset.diameter
@@ -140,6 +144,8 @@ class ModelExporter:
 
         length_mm = int(round(config.total_length))
         name = f"can_{type_name}_{length_mm}mm"
+        if scale < 1:
+            name += f"_scale{scale:.4g}"
         if not config.stack:
             name += "_nostack"
         if config.gridfinity_base:

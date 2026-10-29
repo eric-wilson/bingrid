@@ -266,7 +266,7 @@ def test_option_order_and_flags():
     dests = [o.dest for o in spec.options]
     assert dests == [
         "type", "can_dia", "can_length", "total_length", "count", "plate",
-        "plate_margin", "wall", "slope_deg", "fit", "side_pattern",
+        "plate_margin", "wall", "slope_deg", "fit", "side_pattern", "scale",
         "stack", "gridfinity_base", "output_dir", "name",
     ]
     assert _opt(spec, "type").choices[-1] == "custom"
