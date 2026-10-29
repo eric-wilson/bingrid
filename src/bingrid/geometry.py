@@ -228,13 +228,25 @@ class PlateFeature(ABC):
         raise NotImplementedError
 
 
-def _cell_centers(config: GridConfig) -> Iterator[Tuple[int, int, float, float]]:
-    """Yield (i, j, cx, cy) for every cell, centered on the origin."""
+def _cells(
+    config: GridConfig,
+) -> Iterator[Tuple[int, int, float, float, float, float]]:
+    """Yield (i, j, cx, cy, w, l) for every cell, centered on the origin.
+
+    ``w`` / ``l`` are the cell's X / Y size: ``pitch`` for a standard cell,
+    smaller for a partial (drawer-fill) cell.
+    """
+    xs, ys = config.col_centers, config.row_centers
+    ws, ls = config.cell_widths, config.cell_lengths
     for i in range(config.grid_x):
         for j in range(config.grid_y):
-            cx = -config.width / 2 + (i + 0.5) * config.pitch
-            cy = -config.length / 2 + (j + 0.5) * config.pitch
-            yield i, j, cx, cy
+            yield i, j, xs[i], ys[j], ws[i], ls[j]
+
+
+def _cell_centers(config: GridConfig) -> Iterator[Tuple[int, int, float, float]]:
+    """Yield (i, j, cx, cy) for every cell, centered on the origin."""
+    for i, j, cx, cy, _w, _l in _cells(config):
+        yield i, j, cx, cy
 
 
 class CellOpeningFeature(PlateFeature):
@@ -254,9 +266,113 @@ class CellOpeningFeature(PlateFeature):
     """
 
     def apply(self, model: cq.Workplane, config: GridConfig) -> cq.Workplane:
-        for _i, _j, cx, cy in _cell_centers(config):
-            model = model.cut(self._opening(cx, cy, config))
+        for _i, _j, cx, cy, w, l in _cells(config):
+            if w == config.pitch and l == config.pitch:
+                # Standard cell: the original, regression-pinned code path.
+                model = model.cut(self._opening(cx, cy, config))
+            elif config.cell_has_opening(w, l):
+                model = model.cut(self._partial_opening(cx, cy, w, l, config))
+            # else: too small for an opening -> left solid (a spacer strip).
         return model
+
+    def _partial_opening(
+        self, cx: float, cy: float, w: float, l: float, config: GridConfig
+    ) -> cq.Workplane:
+        """The opening for a partial (``w`` x ``l`` < pitch) cell.
+
+        The same profile as a full cell, with every cross-section shrunk by the
+        cell's shortfall on each axis (``pitch - w`` in X, ``pitch - l`` in Y),
+        so the wall between this cell and its neighbours keeps the standard
+        thickness and the profile heights are unchanged -- a "squished"
+        rectangular socket. Corner arcs keep the full cell's concentric radius
+        (clamped to the shorter side), so they stay concentric with the outer
+        corner family.
+        """
+        if config.opening_style == "socket":
+            return self._partial_socket_opening(cx, cy, w, l, config)
+        return self._partial_taper_opening(cx, cy, w, l, config)
+
+    @classmethod
+    def _partial_socket_opening(
+        cls, cx: float, cy: float, w: float, l: float, config: GridConfig
+    ) -> cq.Workplane:
+        p = config.profile
+        height = config.resolved_height
+        floor_top = cls._floor_top(config)
+        dx, dy = config.pitch - w, config.pitch - l
+        z_prof_bot = height - p.total_height
+
+        wires = [
+            _rounded_rect_wire_wl(
+                plane.size - dx,
+                plane.size - dy,
+                p.opening_corner_radius(plane.size) if p.corner_radius > 0 else 0.0,
+                plane.z,
+                cx,
+                cy,
+            )
+            for plane in p.profile_planes()
+        ]
+        socket = (
+            cq.Workplane("XY")
+            .newObject([cq.Solid.makeLoft(wires, ruled=True)])
+            .translate((0, 0, z_prof_bot))
+        )
+
+        bottom_w, bottom_l = p.bottom_opening - dx, p.bottom_opening - dy
+        shaft_bottom = floor_top if config.floor > 0 else -1.0
+        shaft_height = z_prof_bot - shaft_bottom
+        result = socket
+        if shaft_height > 1e-6:
+            result = result.union(
+                cq.Workplane("XY")
+                .center(cx, cy)
+                .box(bottom_w, bottom_l, shaft_height, centered=(True, True, False))
+                .translate((0, 0, shaft_bottom))
+            )
+        return result.union(
+            cq.Workplane("XY")
+            .center(cx, cy)
+            .box(p.mouth_opening - dx, p.mouth_opening - dy, 1,
+                 centered=(True, True, False))
+            .translate((0, 0, height))
+        )
+
+    @staticmethod
+    def _partial_taper_opening(
+        cx: float, cy: float, w: float, l: float, config: GridConfig
+    ) -> cq.Workplane:
+        height = config.resolved_height
+        floor_top = config.floor
+        top_w, top_l = w - config.wall, l - config.wall
+        span = height - floor_top
+        inset = (
+            2 * span * math.tan(math.radians(config.taper.angle_deg))
+            if config.taper.enabled else 0.0
+        )
+        bot_w, bot_l = max(top_w - inset, 0.5), max(top_l - inset, 0.5)
+        under = 1.0 if config.floor == 0 else 0.0  # punch through an open floor
+        body = (
+            cq.Workplane("XY")
+            .workplane(offset=floor_top)
+            .rect(bot_w, bot_l)
+            .workplane(offset=span)
+            .rect(top_w, top_l)
+            .loft(combine=True)
+            .translate((cx, cy, 0))
+        )
+        body = body.union(
+            cq.Workplane("XY").center(cx, cy)
+            .box(top_w, top_l, 1, centered=(True, True, False))
+            .translate((0, 0, height))
+        )
+        if under:
+            body = body.union(
+                cq.Workplane("XY").center(cx, cy)
+                .box(bot_w, bot_l, 1, centered=(True, True, False))
+                .translate((0, 0, -1))
+            )
+        return body
 
     def _opening(self, cx: float, cy: float, config: GridConfig) -> cq.Workplane:
         if config.opening_style == "socket":
@@ -409,11 +525,56 @@ class MagnetPocketFeature(PlateFeature):
             return model
         if config.magnet.orientation == "horizontal":
             for origin, direction in self._horizontal_placements(config):
+                if self._blocked_by_connector(origin, direction, config):
+                    continue
                 model = model.cut(self._horizontal_pocket(origin, direction, config))
         else:
             for cx, cy in self._vertical_placements(config):
+                if self._hits_slot(cx, cy, config):
+                    continue
                 model = model.cut(self._vertical_pocket(cx, cy, config))
         return model
+
+    @staticmethod
+    def _blocked_by_connector(
+        origin: Tuple[float, float, float],
+        direction: Tuple[float, float, float],
+        config: GridConfig,
+    ) -> bool:
+        """Whether an edge pocket would overlap that edge's dovetail (a slot
+        would break into it; a tab would cover its mouth). Connectors sit on
+        cell boundaries and pockets at cell centers, so this only trips for a
+        very narrow partial cell next to the connector junction."""
+        if not config.connector.enabled:
+            return False
+        m = config.magnet
+        reach = m.bore_radius + (m.teardrop_peak if m.shape == "teardrop" else 0)
+        clear = config.connector.inner_width / 2 + reach \
+            + config.CONNECTOR_MIN_RIB_WALL
+        for edge, ((sx, sy), (nx, ny)) in ConnectorFeature.edge_anchors(
+                config).items():
+            if edge not in config.resolved_connector_edges:
+                continue
+            if (nx, ny) != (-direction[0], -direction[1]):
+                continue  # a different edge
+            if abs((origin[0] - sx) * -ny + (origin[1] - sy) * nx) < clear:
+                return True
+        return False
+
+    @staticmethod
+    def _hits_slot(px: float, py: float, config: GridConfig) -> bool:
+        """Whether a bottom pocket at ``(px, py)`` would break into a dovetail
+        slot (both sit near the cell corners at an edge rib); such pockets are
+        skipped so the neighbour's tab never lands on a magnet."""
+        r = config.magnet.bore_radius + config.CONNECTOR_MIN_RIB_WALL
+        half = config.connector.inner_width / 2
+        for (sx, sy), (nx, ny) in ConnectorFeature.slot_footprints(config):
+            dx, dy = px - sx, py - sy
+            along = abs(dx * -ny + dy * nx)   # offset along the edge
+            inward = -(dx * nx + dy * ny)     # distance in from the edge line
+            if along < half + r and -r < inward < config.connector.depth + r:
+                return True
+        return False
 
     # --- horizontal (edge) pockets ----------------------------------------
 
@@ -433,15 +594,15 @@ class MagnetPocketFeature(PlateFeature):
 
         half_w, half_l = config.width / 2, config.length / 2
 
-        # Bottom and top edges (vary X), pointing inward along Y.
-        for i in range(config.grid_x):
-            x = -half_w + (i + 0.5) * config.pitch
+        # Bottom and top edges (vary X), pointing inward along Y. Centers come
+        # from the config so partial (drawer-fill) cells line up with the same
+        # cell on the neighbouring plate.
+        for x in config.col_centers:
             placements.append(((x, -half_l, z), (0, 1, 0)))
             placements.append(((x, half_l, z), (0, -1, 0)))
 
         # Left and right edges (vary Y), pointing inward along X.
-        for j in range(config.grid_y):
-            y = -half_l + (j + 0.5) * config.pitch
+        for y in config.row_centers:
             placements.append(((-half_w, y, z), (1, 0, 0)))
             placements.append(((half_w, y, z), (-1, 0, 0)))
 
@@ -516,11 +677,23 @@ class MagnetPocketFeature(PlateFeature):
         offset = half_open + config.wall / 2 - config.magnet.bore_radius - 0.5
         offset = max(offset, 0.0)
 
+        # Keep the same distance from the cell EDGE in a partial cell, so the
+        # pocket sits in the same wall material; if a partial cell is too narrow
+        # for two pockets on an axis, use one, centered on that axis.
+        edge_gap = config.pitch / 2 - offset
+        r = config.magnet.bore_radius
+
+        def axis_offsets(size: float) -> Tuple[float, ...]:
+            if size == config.pitch:
+                return (-offset, offset)
+            o = size / 2 - edge_gap
+            return (-o, o) if o > r else (0.0,)
+
         placements: List[Tuple[float, float]] = []
-        for _i, _j, cx, cy in _cell_centers(config):
-            for sx in (-1, 1):
-                for sy in (-1, 1):
-                    placements.append((cx + sx * offset, cy + sy * offset))
+        for _i, _j, cx, cy, w, l in _cells(config):
+            for ox in axis_offsets(w):
+                for oy in axis_offsets(l):
+                    placements.append((cx + ox, cy + oy))
         return placements
 
     @staticmethod
@@ -548,27 +721,55 @@ class ConnectorFeature(PlateFeature):
         if not config.connector.enabled:
             return model
 
-        half_w, half_l = config.width / 2, config.length / 2
+        # Each edge is described by its dovetail position and outward normal. A
+        # slot digs inward (opposite the normal); a tab grows outward (along
+        # it), so the tab on one tile's -X edge mates the slot on its
+        # neighbour's +X. The dovetail sits on the cell boundary nearest the
+        # edge middle -- in the rib between two cells, the only solid material
+        # at a Gridfinity plate edge -- not at a cell center, where it would cut
+        # into the socket and land on the edge magnet pocket.
+        edges = self.edge_anchors(config)
 
-        # Each edge is described by its midpoint and its outward normal. A slot
-        # digs inward (opposite the normal); a tab grows outward (along it), so
-        # the tab on one tile's -X edge mates the slot on its neighbour's +X.
-        edges = {
-            # edge:   (center,          outward normal)
-            "+x": ((half_w, 0.0), (1.0, 0.0)),
-            "+y": ((0.0, half_l), (0.0, 1.0)),
-            "-x": ((-half_w, 0.0), (-1.0, 0.0)),
-            "-y": ((0.0, -half_l), (0.0, -1.0)),
-        }
-
-        # Female slots on +X and +Y; male tabs on -X and -Y.
+        # Female slots on +X and +Y; male tabs on -X and -Y. Only the edges in
+        # ``resolved_connector_edges`` get one (all four for a standalone tile;
+        # just the plate-to-plate seams in a drawer layout).
+        wanted = config.resolved_connector_edges
         for edge in ("+x", "+y"):
+            if edge not in wanted:
+                continue
             center, normal = edges[edge]
             model = model.cut(self._dovetail(config, center, normal, male=False))
         for edge in ("-x", "-y"):
+            if edge not in wanted:
+                continue
             center, normal = edges[edge]
             model = model.union(self._dovetail(config, center, normal, male=True))
         return model
+
+    @staticmethod
+    def edge_anchors(
+        config: GridConfig,
+    ) -> "dict[str, Tuple[Tuple[float, float], Tuple[float, float]]]":
+        """``edge -> (dovetail center on the edge line, outward normal)``."""
+        half_w, half_l = config.width / 2, config.length / 2
+        cx, cy = config.connector_x, config.connector_y
+        return {
+            "+x": ((half_w, cy), (1.0, 0.0)),
+            "+y": ((cx, half_l), (0.0, 1.0)),
+            "-x": ((-half_w, cy), (-1.0, 0.0)),
+            "-y": ((cx, -half_l), (0.0, -1.0)),
+        }
+
+    @classmethod
+    def slot_footprints(
+        cls, config: GridConfig
+    ) -> "List[Tuple[Tuple[float, float], Tuple[float, float]]]":
+        """``(center, outward normal)`` of every female slot actually cut."""
+        if not config.connector.enabled:
+            return []
+        anchors = cls.edge_anchors(config)
+        return [anchors[e] for e in ("+x", "+y")
+                if e in config.resolved_connector_edges]
 
     @staticmethod
     def _dovetail(
@@ -587,7 +788,8 @@ class ConnectorFeature(PlateFeature):
         """
         cx, cy = center
         nx, ny = outward
-        height = config.resolved_height
+        # Stops below the socket's top lead-in chamfer (see connector_height).
+        height = config.connector_height
 
         # Edge-tangent unit vector (perpendicular to the normal) runs along u.
         tx, ty = -ny, nx

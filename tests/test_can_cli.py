@@ -258,7 +258,7 @@ def test_can_is_registered_fifth(app_mod):
     import bingrid.cli.generators  # noqa: F401
     from bingrid.cli.registry import REGISTRY
 
-    assert REGISTRY.names() == ["grid", "bin", "holder", "battery", "can"]
+    assert REGISTRY.names() == ["grid", "bin", "holder", "battery", "can", "drawer"]
 
 
 def test_option_order_and_flags():

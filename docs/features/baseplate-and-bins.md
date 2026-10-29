@@ -35,7 +35,18 @@ Generator: `GridfinityPlate` (`geometry.py`), CLI `bingrid grid`.
 
 - Configurable grid; socket profile matches the published spec.
 - Open floor by default, optional `--floor`.
-- Dovetail **connectors** for tiling.
+- Dovetail **connectors** for tiling. A Gridfinity plate edge has almost no
+  solid material (about 2.9 mm beside the socket, 0.05 mm at the mouth), so the
+  dovetail sits in the **rib between two cells** at the cell boundary nearest
+  each edge's middle, not at a cell center. Defaults: 2.2 mm mouth, 0.4 mm
+  flare (3.0 mm widest), 3 mm deep. Validation requires `width + 2*flare` to fit
+  the rib (`pitch - top_opening` = 4.3 mm) with ≥0.4 mm per side, and ≥2 cells
+  along each connected edge. The tab/slot stops below the socket's top lead-in
+  chamfer (`GridConfig.connector_height`) and the slot is open underneath, so you
+  set one plate down and lower its neighbour onto the tab. Edge magnet pockets
+  (at cell centers) never collide with a connector. Bottom-mount pockets that
+  would break into a slot are skipped. (Before this fix, the 11 mm dovetail sat
+  at the edge middle, cut into the edge sockets, and could cover an edge magnet.)
 - **Magnet pockets**: teardrop horizontal by default (holes print round);
   optional vertical bottom-mount.
 - **Rounded socket interior opening:** the socket cavity's **inner** opening
@@ -54,6 +65,39 @@ Generator: `GridfinityPlate` (`geometry.py`), CLI `bingrid grid`.
   to a sharp (square) socket opening. Rounding the interior removes a little more
   material, so the plate volume drops slightly (1531.345 -> 1471.168); the plate
   footprint and height (bounding box) are unchanged (42 x 42 x 5.0).
+
+### Partial cells (`GridConfig.col_sizes` / `row_sizes`)
+
+A plate can mix standard 42 mm cells with narrower **partial** cells. A partial
+cell keeps the same walls, magnets and socket profile heights; every socket
+cross-section is shrunk by the cell's shortfall on each axis, giving a
+"squished" rectangular socket (corner arcs stay concentric). A partial whose
+narrowest opening would be under 3 mm (`GridConfig.MIN_PARTIAL_OPENING`) is left
+solid, i.e. a spacer strip. Full cells go through the original code path, so
+standard plates are bit-identical (the socket baseline guard still holds).
+`connector_edges` limits dovetails to chosen edges (default: all four).
+
+### Drawer-fit layout (`bingrid drawer`)
+
+Planner: `DrawerConfig` (`src/bingrid/drawer.py`, pure math). Given the drawer's
+inside size (mm or inches, including tape fractions like `19 1/2in` /
+`25 6/16"`), it subtracts `--clearance` (default 1 mm per axis), fits as many
+full cells as possible, and turns the leftover into one **partial column (+X)
+and row (+Y)**. The grid sits flush in the -X/-Y corner. The axis is split
+into the fewest plates with at most `--max-cells` (5) full cells each that fit
+the bed (`--plate 256x256`, `--plate-margin 10` → 236 mm usable). Full cells
+are spread evenly (11 → 4+4+3), and the partial rides on the last plate.
+Dovetails (`--connectors`) are only placed on plate-to-plate seams, so no tab
+hits a drawer wall. All `bingrid grid` plate options (magnets, profile, floor,
+height...) apply. It writes one STL/STEP per plate (`<name>_r<row>c<col>_<W>x<D>`)
+plus `<name>_layout.txt` with each plate's position.
+
+```bash
+# from src/ -- a 19 1/2" x 25 6/16" drawer: 3x3 plates, 32.3 mm + 13.5 mm fill cells
+bingrid drawer --width '19 1/2in' --depth '25 6/16in' --connectors
+```
+
+Turn the whole set 180° to put the fill strip on the other side of the drawer.
 
 ## Bins
 

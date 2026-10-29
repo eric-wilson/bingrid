@@ -14,7 +14,7 @@ def test_import_generators_registers_grid_bin_holder_battery_can():
     import bingrid.cli.generators  # noqa: F401
     from bingrid.cli.registry import REGISTRY
 
-    assert REGISTRY.names() == ["grid", "bin", "holder", "battery", "can"]
+    assert REGISTRY.names() == ["grid", "bin", "holder", "battery", "can", "drawer"]
 
 
 def test_reregistering_a_name_raises():

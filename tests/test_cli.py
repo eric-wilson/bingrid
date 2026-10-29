@@ -70,11 +70,11 @@ def test_no_magnets_flag(generators_mod, app_mod):
 def test_connector_flags(generators_mod, app_mod):
     args = _parse(
         generators_mod, app_mod,
-        ["--connectors", "--connector-width", "10", "--connector-depth", "3"],
+        ["--connectors", "--connector-width", "2.4", "--connector-depth", "3"],
     )
     cfg = _grid_spec().build_config(args)
     assert cfg.connector.enabled is True
-    assert cfg.connector.width == pytest.approx(10.0)
+    assert cfg.connector.width == pytest.approx(2.4)
     assert cfg.connector.depth == pytest.approx(3.0)
 
 

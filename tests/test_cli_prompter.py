@@ -143,7 +143,7 @@ def test_walk_skips_magnet_suboptions_when_magnets_off(monkeypatch):
         assert dest not in asked, f"should not prompt {dest} when feature off"
     # Skipped options still land on their schema defaults.
     assert ns.magnet_diameter == 3.0
-    assert ns.connector_width == 8.0
+    assert ns.connector_width == 2.2
     # And the config still builds with the feature disabled.
     cfg = grid.build_config(ns)
     assert cfg.magnet.enabled is False

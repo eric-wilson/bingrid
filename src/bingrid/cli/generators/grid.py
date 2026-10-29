@@ -137,18 +137,20 @@ OPTIONS = (
     ),
     OptionSpec(
         "connector_width", "--connector-width", OptionType.FLOAT,
-        "dovetail mouth width in mm (default: 8.0)", default=8.0,
+        "dovetail mouth width in mm; width + 2*flare must fit the 4.3 mm "
+        "rib between cells with 0.4 mm/side to spare (default: 2.2)",
+        default=2.2,
         prompt_when=(("connectors", True),),
     ),
     OptionSpec(
         "connector_depth", "--connector-depth", OptionType.FLOAT,
-        "dovetail depth in mm; must be < wall (default: 4.0)", default=4.0,
+        "dovetail depth in mm; must be < wall (default: 3.0)", default=3.0,
         prompt_when=(("connectors", True),),
     ),
     OptionSpec(
         "connector_flare", "--connector-flare", OptionType.FLOAT,
-        "dovetail flare (half the mouth/base difference), mm (default: 1.5)",
-        default=1.5,
+        "dovetail flare (half the mouth/base difference), mm (default: 0.4)",
+        default=0.4,
         prompt_when=(("connectors", True),),
     ),
     OptionSpec(

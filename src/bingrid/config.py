@@ -251,10 +251,13 @@ class ConnectorConfig:
     slides without a press fit.
     """
 
+    # Defaults are sized for a Gridfinity plate: the dovetail sits in the 4.3 mm
+    # rib between two cells, so its widest part (2.2 + 2*0.4 = 3.0 mm) leaves
+    # ~0.65 mm of rib on each side. (The can joint passes its own, larger dims.)
     enabled: bool = False
-    width: float = 8.0           # Dovetail mouth width, mm
-    depth: float = 4.0           # How far the dovetail projects/recesses, mm
-    flare: float = 1.5           # Half-difference between inner and mouth width, mm
+    width: float = 2.2           # Dovetail mouth width, mm
+    depth: float = 3.0           # How far the dovetail projects/recesses, mm
+    flare: float = 0.4           # Half-difference between inner and mouth width, mm
     clearance: float = 0.15      # Per-side gap subtracted from the male tab, mm
 
     def __post_init__(self) -> None:
@@ -290,12 +293,45 @@ class GridConfig:
     magnet: MagnetConfig = MagnetConfig()
     taper: TaperConfig = TaperConfig()
     connector: ConnectorConfig = ConnectorConfig()
+    # Optional per-column (X) / per-row (Y) cell sizes, mm. ``None`` = every
+    # cell is ``pitch`` (the standard grid). A size smaller than ``pitch`` is a
+    # PARTIAL cell: same walls, magnets and socket profile, with the opening
+    # shrunk to the cell (a "squished" rectangle) -- used to fill drawer
+    # leftover space. A partial too small to hold a socket is left solid (a
+    # spacer strip). Lengths must equal ``grid_x`` / ``grid_y``.
+    col_sizes: "tuple[float, ...] | None" = None
+    row_sizes: "tuple[float, ...] | None" = None
+    # Which outer edges carry dovetail connectors ("+x", "-x", "+y", "-y").
+    # ``None`` = all four (the standalone tile). A drawer layout sets only the
+    # edges that meet a neighbouring plate, so no tab pokes into a drawer wall.
+    connector_edges: "tuple[str, ...] | None" = None
+
+    # A partial cell keeps its socket only if the narrowest socket opening is at
+    # least this wide, mm; otherwise the cell is printed solid (a spacer).
+    MIN_PARTIAL_OPENING = 3.0
+    # Minimum rib material left on each side of a dovetail slot, mm.
+    CONNECTOR_MIN_RIB_WALL = 0.4
 
     def __post_init__(self) -> None:
         if self.grid_x < 1 or self.grid_y < 1:
             raise ValueError("grid dimensions must be at least 1x1")
         if self.pitch <= 0:
             raise ValueError("pitch must be positive")
+        for name, sizes, count in (
+            ("col_sizes", self.col_sizes, self.grid_x),
+            ("row_sizes", self.row_sizes, self.grid_y),
+        ):
+            if sizes is None:
+                continue
+            if len(sizes) != count:
+                raise ValueError(f"{name} must have one size per cell ({count})")
+            for s in sizes:
+                if not 0 < s <= self.pitch + 1e-9:
+                    raise ValueError(f"{name} entries must be in (0, pitch]")
+        if self.connector_edges is not None:
+            bad = set(self.connector_edges) - {"+x", "-x", "+y", "-y"}
+            if bad:
+                raise ValueError(f"unknown connector edges: {sorted(bad)}")
         if self.wall <= 0:
             raise ValueError("wall must be positive")
         if self.wall >= self.pitch:
@@ -364,10 +400,32 @@ class GridConfig:
                     "connector too wide for the frame edge; shrink connector "
                     "width/flare or enlarge the grid"
                 )
+            # The dovetail lives in the rib between two cells (the only solid
+            # material at a Gridfinity plate edge), so it must fit inside that
+            # rib with some wall left on each side, or the slot breaks into the
+            # neighbouring sockets.
+            spare = self.connector_rib_width - self.connector.inner_width
+            if spare < 2 * self.CONNECTOR_MIN_RIB_WALL - 1e-9:
+                raise ValueError(
+                    "connector too wide for the {:.2f} mm rib between cells; "
+                    "inner width (width + 2*flare) must be <= {:.2f} mm".format(
+                        self.connector_rib_width,
+                        self.connector_rib_width - 2 * self.CONNECTOR_MIN_RIB_WALL,
+                    )
+                )
             # A female slot must not eat through the wall into the cell opening.
             if self.connector.depth >= self.wall:
                 raise ValueError(
                     "connector depth must be less than wall thickness"
+                )
+            # A rib only exists between two cells, so every edge carrying a
+            # connector needs at least two cells along it.
+            edges = self.resolved_connector_edges
+            if (({"+x", "-x"} & set(edges)) and self.grid_y < 2) or (
+                    ({"+y", "-y"} & set(edges)) and self.grid_x < 2):
+                raise ValueError(
+                    "connectors need at least 2 cells along each connected "
+                    "edge (they sit in the rib between two cells)"
                 )
 
     @property
@@ -399,11 +457,124 @@ class GridConfig:
 
     @property
     def width(self) -> float:
-        return self.grid_x * self.pitch
+        if self.col_sizes is None:
+            return self.grid_x * self.pitch
+        return float(sum(self.col_sizes))
 
     @property
     def length(self) -> float:
-        return self.grid_y * self.pitch
+        if self.row_sizes is None:
+            return self.grid_y * self.pitch
+        return float(sum(self.row_sizes))
+
+    @property
+    def cell_widths(self) -> "tuple[float, ...]":
+        """Per-column cell size along X, mm."""
+        return self.col_sizes or (self.pitch,) * self.grid_x
+
+    @property
+    def cell_lengths(self) -> "tuple[float, ...]":
+        """Per-row cell size along Y, mm."""
+        return self.row_sizes or (self.pitch,) * self.grid_y
+
+    def _axis_centers(self, sizes: "tuple[float, ...]", total: float):
+        # Full-pitch cells keep the original ``(i + 0.5) * pitch`` formula so a
+        # standard grid's geometry stays bit-identical; only partial grids use
+        # the running sum.
+        if all(s == self.pitch for s in sizes):
+            return tuple(-total / 2 + (i + 0.5) * self.pitch
+                         for i in range(len(sizes)))
+        centers, start = [], -total / 2
+        for s in sizes:
+            centers.append(start + s / 2)
+            start += s
+        return tuple(centers)
+
+    @property
+    def col_centers(self) -> "tuple[float, ...]":
+        """X of each column's cell center (plate centered on the origin)."""
+        return self._axis_centers(self.cell_widths, self.width)
+
+    @property
+    def row_centers(self) -> "tuple[float, ...]":
+        """Y of each row's cell center (plate centered on the origin)."""
+        return self._axis_centers(self.cell_lengths, self.length)
+
+    # --- dovetail connector placement ------------------------------------
+
+    @property
+    def connector_rib_width(self) -> float:
+        """Narrowest rib between two cells over the connector's height, mm.
+
+        Socket style: the rib is narrowest through the straight seat section
+        (``pitch - top_opening``); the connector stops below the top lead-in
+        chamfer, where the rib thins to almost nothing. Taper style: the rib is
+        ``wall`` at the top face and only widens below.
+        """
+        if self.opening_style == "socket":
+            return self.pitch - self.profile.top_opening
+        return self.wall
+
+    @property
+    def connector_height(self) -> float:
+        """Height of the dovetail tab/slot from the plate bottom, mm.
+
+        Socket style stops at the bottom of the top lead-in chamfer so the slot
+        never opens into the socket mouth; the slot stays open at the bottom so
+        a plate is lowered onto its neighbour's tab. Taper: full height.
+        """
+        if self.opening_style == "socket":
+            return self.resolved_height - self.profile.chamfer_top
+        return self.resolved_height
+
+    @staticmethod
+    def _junction_near_middle(sizes: "tuple[float, ...]", pitch: float) -> float:
+        """Centered coordinate of the cell boundary closest to the edge middle.
+
+        Prefers a boundary between two full-pitch cells (the most material, and
+        far from any magnet pocket at a cell center). Neighbouring plates share
+        the same sizes along a common edge, so they pick the same junction.
+        """
+        total = sum(sizes)
+        bounds, pos = [], -total / 2
+        for a, b in zip(sizes, sizes[1:]):
+            pos += a
+            bounds.append((pos, a == pitch and b == pitch))
+        if not bounds:
+            return 0.0
+        full = [p for p, ok in bounds if ok] or [p for p, _ in bounds]
+        return min(full, key=lambda p: (abs(p), p))
+
+    @property
+    def connector_x(self) -> float:
+        """X of the dovetail on the +Y / -Y edges (a column boundary)."""
+        return self._junction_near_middle(self.cell_widths, self.pitch)
+
+    @property
+    def connector_y(self) -> float:
+        """Y of the dovetail on the +X / -X edges (a row boundary)."""
+        return self._junction_near_middle(self.cell_lengths, self.pitch)
+
+    @property
+    def resolved_connector_edges(self) -> "tuple[str, ...]":
+        if self.connector_edges is None:
+            return ("+x", "+y", "-x", "-y")
+        return tuple(self.connector_edges)
+
+    def cell_has_opening(self, w: float, l: float) -> bool:
+        """Whether a ``w`` x ``l`` cell is big enough to keep its opening.
+
+        A full cell always does. A partial cell keeps the socket (shrunk to the
+        cell) while its narrowest opening -- the socket bottom, or the taper top
+        for the legacy style -- stays at least :attr:`MIN_PARTIAL_OPENING` wide;
+        smaller cells are printed solid as a spacer.
+        """
+        short = min(w, l)
+        if self.opening_style == "socket":
+            narrowest = self.profile.bottom_opening - (self.pitch - short)
+        else:
+            narrowest = short - self.wall
+        return narrowest >= self.MIN_PARTIAL_OPENING - 1e-9
 
 
 @dataclass(frozen=True)
@@ -1220,15 +1391,30 @@ LIP_MAX_FRACTION = 0.5
 # Stack registration lip height cap, mm: ``stack_lip = min(STACK_LIP_MAX, wall)``.
 STACK_LIP_MAX = 3.0
 
-# One grammar, no ambiguity: an optional sign, a decimal number, optional
-# internal whitespace, then an OPTIONAL unit that is either ``in`` (any case) or
-# a literal double-quote. Anything else is rejected.
+# One grammar, no ambiguity: an optional sign, then EITHER a decimal number
+# optionally followed by a fraction (a mixed number like ``19 1/2`` or
+# ``19-1/2``) OR a bare fraction (``1/2``), optional internal whitespace, then an
+# OPTIONAL unit that is either ``in`` (any case) or a literal double-quote.
+# Anything else is rejected. The whole/fraction separator (space or hyphen) is
+# mandatory so ``191/2`` is never silently read as ``19 1/2``.
 _LENGTH_RE = re.compile(
-    r'^(?P<num>[+-]?\d+(?:\.\d+)?)\s*(?P<unit>in|")?$', re.IGNORECASE
+    r'^(?P<sign>[+-])?'
+    r'(?:(?P<whole>\d+(?:\.\d+)?)'
+    r'(?:(?:\s+|\s*-\s*)(?P<num>\d+)\s*/\s*(?P<den>\d+))?'
+    r'|(?P<fnum>\d+)\s*/\s*(?P<fden>\d+))'
+    r'\s*(?P<unit>in|")?$',
+    re.IGNORECASE,
 )
 
 
-def parse_length_mm(text: "str | float") -> float:
+def _length_error(flag: str, text) -> ValueError:
+    return ValueError(
+        "{}: cannot parse {!r} as a length (use mm like 406.4 or inches like "
+        '16in / 16" / 19 1/2in)'.format(flag, text)
+    )
+
+
+def parse_length_mm(text: "str | float", flag: str = "--total-length") -> float:
     """Parse a length to mm. Bare number -> mm; inches ('in' / '"') -> x25.4.
 
     ``bool`` is rejected up front (it subclasses ``int``) before the numeric
@@ -1236,39 +1422,43 @@ def parse_length_mm(text: "str | float") -> float:
     returning: a non-bool ``int``/``float`` is taken as mm verbatim
     (``float(text)``); a ``str`` is matched by :data:`_LENGTH_RE` after
     ``strip()``, with an ``in``/``"`` unit multiplying by 25.4 and no unit
-    meaning mm. The candidate is returned only when it is strictly positive, so
-    a numeric ``0`` / ``-5.0`` is rejected on the SAME check as the string forms
-    ``"0"`` / ``"-5in"``. Any string that does not match the grammar (``16mm``,
-    ``16 cm``, ``abc``, an empty string) also raises ``ValueError``.
+    meaning mm. Mixed fractions (``19 1/2in``, ``25-6/16"``) and bare fractions
+    (``3/8in``) are accepted -- tape-measure readings. The candidate is returned
+    only when it is strictly positive, so a numeric ``0`` / ``-5.0`` is rejected
+    on the SAME check as the string forms ``"0"`` / ``"-5in"``. Any string that
+    does not match the grammar (``16mm``, ``16 cm``, ``abc``, an empty string)
+    or has a zero denominator also raises ``ValueError``. ``flag`` names the
+    option in the error message.
     """
     if isinstance(text, bool):
-        raise ValueError(
-            "--total-length: cannot parse {!r} as a length (use mm like 406.4 "
-            'or inches like 16in / 16")'.format(text)
-        )
+        raise _length_error(flag, text)
     if isinstance(text, (int, float)):
         candidate = float(text)
     elif isinstance(text, str):
         match = _LENGTH_RE.match(text.strip())
         if match is None:
-            raise ValueError(
-                "--total-length: cannot parse {!r} as a length (use mm like "
-                '406.4 or inches like 16in / 16")'.format(text)
-            )
-        candidate = float(match.group("num"))
+            raise _length_error(flag, text)
+        if match.group("fnum") is not None:
+            num, den = int(match.group("fnum")), int(match.group("fden"))
+            if den == 0:
+                raise _length_error(flag, text)
+            candidate = num / den
+        else:
+            candidate = float(match.group("whole"))
+            if match.group("num") is not None:
+                den = int(match.group("den"))
+                if den == 0:
+                    raise _length_error(flag, text)
+                candidate += int(match.group("num")) / den
+        if match.group("sign") == "-":
+            candidate = -candidate
         if match.group("unit") is not None:
             candidate *= MM_PER_INCH
     else:
-        raise ValueError(
-            "--total-length: cannot parse {!r} as a length (use mm like 406.4 "
-            'or inches like 16in / 16")'.format(text)
-        )
+        raise _length_error(flag, text)
     if candidate > 0:
         return candidate
-    raise ValueError(
-        "--total-length: cannot parse {!r} as a length (use mm like 406.4 or "
-        'inches like 16in / 16")'.format(text)
-    )
+    raise _length_error(flag, text)
 
 
 @dataclass(frozen=True)
