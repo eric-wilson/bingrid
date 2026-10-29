@@ -354,6 +354,52 @@ def test_stack_recess_seats_lip_and_keeps_floor(gridfinity, tmp_path, length):
         0.0, abs=0.1)
 
 
+def test_split_shelf_stacks_seated_across_seam(gridfinity, tmp_path):
+    # Two assembled 16in segments (stack + dovetail on). Wherever the top
+    # carries the stack lip, the bottom of the SAME assembled shelf must be
+    # open at least stack_lip deep -- including over the male tab that crosses
+    # the seam into the back segment -- so an identical shelf stacked on it
+    # rests on its bottom face instead of riding on the tab.
+    cfg = CanDispenserConfig(**SODA, total_length_mm=L16,
+                             side_pattern="solid")
+    segs = _segments(cfg)
+    assert len(segs) == 2 and segs[0].male_pos and segs[1].female_neg
+    builder = gridfinity.CanDispenser(cfg)
+    seam = segs[0].length
+    lower = builder.build_segment(segs[0]).union(
+        builder.build_segment(segs[1]).translate((seam, 0.0, 0.0))
+    )
+    paths = gridfinity.ModelExporter(tmp_path).export(lower, cfg, name="stk")
+    insp = _inspector(paths[0], normalize=False)
+
+    lip_top = cfg.shelf_height + cfg.stack_lip
+    assert insp.bounds[1][2] == pytest.approx(lip_top, abs=0.05)
+    y_edge = cfg.outer_width / 2.0 - 4.0 - 0.1  # just inside the lip edge
+    lip_cols = 0
+    for x in np.arange(seam - 6.0, seam + 10.0, 0.25):
+        for y in (0.0, 5.0, -5.0, y_edge, -y_edge):
+            runs = _solid_runs(insp, x, y)
+            if runs[-1][1] < cfg.shelf_height + cfg.stack_lip / 2.0:
+                continue  # no lip on top here
+            lip_cols += 1
+            assert runs[0][0] >= cfg.stack_lip - 0.05, (
+                f"bottom solid at z={runs[0][0]:.2f} under the lip at "
+                f"x={x - seam:+.2f} from the seam, y={y}"
+            )
+    assert lip_cols > 0
+    # Over the tab footprint itself (x in [seam, seam + 6]) there is no lip,
+    # so the solid tab bottom has nothing to land on.
+    for x in np.arange(seam + 0.1, seam + 6.0, 0.25):
+        assert _solid_runs(insp, x, 0.0)[-1][1] <= cfg.shelf_height + 0.05
+
+    # The real check: a second identical shelf stacked on top seats fully
+    # (bottom face on the lower top face) with no interference.
+    upper = lower.translate((0.0, 0.0, cfg.shelf_height))
+    overlap = lower.intersect(upper)
+    vol = sum(s.Volume() for s in overlap.solids().vals())
+    assert vol < 1e-3
+
+
 @pytest.mark.parametrize(
     "length,height", [(200.0, 82.2), (L16, 89.4), (L22, 94.7)]
 )

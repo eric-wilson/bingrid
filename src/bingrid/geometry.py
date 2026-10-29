@@ -1585,7 +1585,9 @@ class SegmentJointFeature(DispenserFeature):
 
     @staticmethod
     def _detent_fits(config: CanDispenserConfig, height: float) -> bool:
-        return height > config.joint.detent_dia
+        # ``>=`` mirrors the config guard (rejects ``joint_tab_height <
+        # detent_dia``), so an accepted shelf never silently drops the detent.
+        return height >= config.joint.detent_dia
 
     @classmethod
     def _male_tab(
@@ -1661,8 +1663,10 @@ class StackInterfaceFeature(DispenserFeature):
     shelf. Any two shelves with the same ``seg_length`` / segment count
     register segment-for-segment. The lip is ``stack_lip`` tall and the recess
     ``stack_recess`` (lip + clearance) deep, under a floor slab raised by the
-    same depth (``floor_slab``). A Gridfinity-footed front segment keeps a
-    solid bottom for the foot. Self-skips when ``stack`` is off.
+    same depth (``floor_slab``). On a dovetail ``female_neg`` segment both
+    start past the neighbour's male tab (:meth:`front_inset`). A
+    Gridfinity-footed front segment keeps a solid bottom for the foot.
+    Self-skips when ``stack`` is off.
     """
 
     INSET = 4.0    # per-side inset of the lug ring from the shell edge, mm
@@ -1676,7 +1680,8 @@ class StackInterfaceFeature(DispenserFeature):
         if not config.stack:
             return model
         length = segment.length
-        lug_x = max(length - 2 * self.INSET, 1.0)
+        x0 = self.front_inset(config, segment)
+        lug_x = max(length - x0 - self.INSET, 1.0)
         lug_y = max(config.outer_width - 2 * self.INSET, 1.0)
         top_z = config.bottom_z + config.shelf_height
         bottom_z = config.bottom_z
@@ -1684,7 +1689,7 @@ class StackInterfaceFeature(DispenserFeature):
         lip = (
             cq.Workplane("XY")
             .box(lug_x, lug_y, config.stack_lip, centered=(False, True, False))
-            .translate((self.INSET, 0.0, top_z))
+            .translate((x0, 0.0, top_z))
         )
         model = model.union(lip)
         # The Gridfinity foot (front segment, when on) owns the bottom face and
@@ -1706,9 +1711,29 @@ class StackInterfaceFeature(DispenserFeature):
                 config.stack_recess + over,
                 centered=(False, True, False),
             )
-            .translate((self.INSET - config.clearance, 0.0, bottom_z - over))
+            .translate((x0 - config.clearance, 0.0, bottom_z - over))
         )
         return model.cut(recess)
+
+    @classmethod
+    def front_inset(
+        cls, config: CanDispenserConfig, segment: SegmentSpec
+    ) -> float:
+        """Local X where the lip/recess start on this segment, mm.
+
+        ``INSET`` everywhere except a dovetail ``female_neg`` segment: the
+        front neighbour's male tab (plus its detent bump) fills
+        ``x in [0, depth + detent_depth]`` of this segment's bottom face from
+        z = 0, so the lip (and the matching recess above it) starts one
+        ``clearance`` past that footprint. Otherwise the lip of the shelf below
+        would land on the tab and hold a stacked shelf proud at every seam.
+        Every shelf with the same segment specs gets the same start, so the
+        lip and recess still register segment-for-segment.
+        """
+        if config.joint.style == "dovetail" and segment.female_neg:
+            tab_reach = config.joint.connector.depth + config.joint.detent_depth
+            return max(cls.INSET, tab_reach + config.clearance)
+        return cls.INSET
 
 
 class GridfinityBaseFeature(DispenserFeature):

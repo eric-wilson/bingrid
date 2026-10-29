@@ -719,7 +719,12 @@ Feature classes and responsibilities (all in use-orientation):
 7. **`StackInterfaceFeature`** — the stackable top: a registration lip around the
    top perimeter (at `bottom_z + shelf_height`, the same Z on every segment)
    and a matching `stack_recess`-deep recess in the bottom, keyed off
-   `bottom_z`, under a floor slab raised by the same depth.
+   `bottom_z`, under a floor slab raised by the same depth. On a dovetail
+   `female_neg` segment the lip and recess start at
+   `max(INSET, connector.depth + detent_depth + clearance)` instead of `INSET`,
+   clear of the front neighbour's male tab (which crosses the seam from
+   z = 0), so a stacked split shelf seats at every seam instead of riding on
+   the tab footprints.
    **Self-skips when `stack` is off.**
 8. **`GridfinityBaseFeature`** — optional; on `is_front`/first segment only. The
    segment underside is already flat on `z = 0` (the ramp lives in the floor
