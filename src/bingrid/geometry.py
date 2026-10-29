@@ -1151,7 +1151,7 @@ def _floor_top_z(
     """Sloped floor-top elevation at local ``x`` of one segment, mm.
 
     Every segment stands on ``bottom_z`` (= 0). The floor top is one
-    continuous ramp across the whole shelf: ``wall`` above the bed at the
+    continuous ramp across the whole shelf: ``floor_slab`` above the bed at the
     shelf's front, rising ``tan(slope_deg)`` per mm of X. Segment ``k`` starts
     ``floor_base_z`` up that ramp (its floor slab is that much thicker), so its
     local back meets segment ``k+1``'s local front at the same Z -- no sawtooth
@@ -1159,7 +1159,7 @@ def _floor_top_z(
     and joint features all read.
     """
     return (
-        config.bottom_z + config.wall + segment.floor_base_z
+        config.bottom_z + config.floor_slab + segment.floor_base_z
         + x * math.tan(math.radians(config.slope_deg))
     )
 
@@ -1242,7 +1242,7 @@ class SlopedFloorFeature(DispenserFeature):
     """The solid, watertight sloped floor -- the no-pattern rolling surface.
 
     Fills the solid below the rolling channel with a floor whose TOP surface
-    starts at ``wall + segment.floor_base_z`` at the segment's local front
+    starts at ``floor_slab + segment.floor_base_z`` at the segment's local front
     (``x = 0``) and rises by ``slope_rise_x`` to its local back
     (``x = seg_length``), measured from the segment's own flat bottom on
     ``z = 0``. Because each segment's ``floor_base_z`` is offset by the
@@ -1498,7 +1498,7 @@ class SegmentJointFeature(DispenserFeature):
     Lives entirely inside the SOLID floor slab at each X seam, below the
     rolling surface and out of the cans' path. Because the floor is one
     continuous ramp on a flat shelf, the slab at a seam is
-    ``wall + (k + 1) * slope_rise_x`` thick on BOTH mating faces, which is the
+    ``floor_slab + (k + 1) * slope_rise_x`` thick on BOTH mating faces, which is the
     material the joint is built from.
 
     * ``male_pos`` (the ``+X`` / back face): UNIONS a vertical dovetail tab
@@ -1659,10 +1659,12 @@ class StackInterfaceFeature(DispenserFeature):
     stands on ``bottom_z``, so the lip sits at ``bottom_z + shelf_height`` and
     the recess at ``bottom_z`` on EVERY segment -- the same Z across the whole
     shelf. Any two shelves with the same ``seg_length`` / segment count
-    register segment-for-segment. Self-skips when ``stack`` is off.
+    register segment-for-segment. The lip is ``stack_lip`` tall and the recess
+    ``stack_recess`` (lip + clearance) deep, under a floor slab raised by the
+    same depth (``floor_slab``). A Gridfinity-footed front segment keeps a
+    solid bottom for the foot. Self-skips when ``stack`` is off.
     """
 
-    LUG = 3.0      # registration lug depth/height, mm
     INSET = 4.0    # per-side inset of the lug ring from the shell edge, mm
 
     def apply(
@@ -1676,26 +1678,35 @@ class StackInterfaceFeature(DispenserFeature):
         length = segment.length
         lug_x = max(length - 2 * self.INSET, 1.0)
         lug_y = max(config.outer_width - 2 * self.INSET, 1.0)
-        lug_h = min(self.LUG, config.wall)
         top_z = config.bottom_z + config.shelf_height
         bottom_z = config.bottom_z
         # Registration lip proud of the top face (helps the recess above seat).
         lip = (
             cq.Workplane("XY")
-            .box(lug_x, lug_y, lug_h, centered=(False, True, False))
+            .box(lug_x, lug_y, config.stack_lip, centered=(False, True, False))
             .translate((self.INSET, 0.0, top_z))
         )
         model = model.union(lip)
-        # Matching recess cut into the bottom face so the lip below seats.
+        # The Gridfinity foot (front segment, when on) owns the bottom face and
+        # seats in a baseplate, not on a lip; it is buried into the flat
+        # bottom, so leave that face solid for it to fuse to.
+        if config.gridfinity_base and segment.is_front:
+            return model
+        # Matching recess cut ``stack_recess`` (lip + clearance) into the bottom
+        # face so the lip below seats fully and the shelf above rests on its
+        # bottom face. The floor slab is raised by the same depth
+        # (``floor_slab``), so a full ``wall`` of floor stays over the recess.
+        # Over-cut 1 mm below bottom_z so the recess opens cleanly.
+        over = 1.0
         recess = (
             cq.Workplane("XY")
             .box(
                 lug_x + 2 * config.clearance,
                 lug_y + 2 * config.clearance,
-                lug_h + 1.0,
+                config.stack_recess + over,
                 centered=(False, True, False),
             )
-            .translate((self.INSET - config.clearance, 0.0, bottom_z - lug_h))
+            .translate((self.INSET - config.clearance, 0.0, bottom_z - over))
         )
         return model.cut(recess)
 

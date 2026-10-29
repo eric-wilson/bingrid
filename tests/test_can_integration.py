@@ -142,9 +142,12 @@ def test_every_preset_builds_watertight_with_slope_bbox(
     gridfinity, tmp_path, type_name
 ):
     preset = PRESETS[type_name]
-    # stack=False keeps the Z extent to the shell (no lip proud of the top).
+    # Default stack on: the Z extent is the shell plus the lip proud of the
+    # top. (Stack on also keeps the short-segment dovetail tab tall enough for
+    # the detent on every preset; --no-stack would trip the shallow-slope
+    # joint guard for the smallest cans.)
     cfg = CanDispenserConfig(can_dia=preset.diameter,
-                             can_length=preset.length, count=4, stack=False)
+                             can_length=preset.length, count=4)
     for seg in _segments(cfg):
         model, paths = _export_seg(gridfinity, tmp_path, cfg, seg,
                                    f"{type_name}_s{seg.index}")
@@ -157,7 +160,7 @@ def test_every_preset_builds_watertight_with_slope_bbox(
         # folds in the slope rise of the whole shelf, Finding 1 + ramp model).
         assert ex == pytest.approx(_expected_x_extent(cfg, seg), abs=1.0)
         assert ey == pytest.approx(cfg.outer_width, abs=1.0)
-        assert ez == pytest.approx(cfg.shelf_height, abs=0.5)
+        assert ez == pytest.approx(cfg.shelf_height + cfg.stack_lip, abs=0.5)
 
 
 # --- (a2) every exported segment is ONE connected solid ---------------------
@@ -293,12 +296,71 @@ def test_split_shelf_tops_share_z(gridfinity, tmp_path, stack):
     assert tops[0] == pytest.approx(cfg.shelf_height + lip, abs=0.05)
 
 
+def _solid_runs(insp, x, y=0.0, step=0.05):
+    """MEASURED solid (z_lo, z_hi) runs of a vertical column at ``(x, y)``,
+    bottom to top, in the segment's own frame."""
+    zmin, zmax = insp.bounds[0][2], insp.bounds[1][2]
+    zs = np.arange(zmin + step / 2, zmax, step)
+    pts = np.column_stack([np.full_like(zs, x), np.full_like(zs, y), zs])
+    inside = insp.mesh.contains(pts)
+    runs, start = [], None
+    for i, solid in enumerate(inside):
+        if solid and start is None:
+            start = i
+        elif not solid and start is not None:
+            runs.append((zs[start] - step / 2, zs[i] - step / 2))
+            start = None
+    if start is not None:
+        runs.append((zs[start] - step / 2, zmax))
+    return runs
+
+
+@pytest.mark.parametrize("length", [L16, L22])
+def test_stack_recess_seats_lip_and_keeps_floor(gridfinity, tmp_path, length):
+    # Stack on (default): the bottom recess is at least as deep as the lip
+    # (+ clearance), so a stacked shelf rests on its bottom face with the lip
+    # fully inside the recess, and a full wall of floor stays over the recess
+    # even at the thinnest point -- the front of segment 0 under the lead cans.
+    cfg = CanDispenserConfig(**SODA, total_length_mm=length,
+                             side_pattern="solid")
+    segs = _segments(cfg)
+    inset = 4.0  # StackInterfaceFeature.INSET
+    _m, insp = _local(gridfinity, tmp_path, cfg, segs[0], "stack_s0")
+    # Measured lip height: top bound above the flat top rail.
+    lip_h = insp.bounds[1][2] - cfg.shelf_height
+    assert lip_h == pytest.approx(cfg.stack_lip, abs=0.05)
+    y_in = cfg.outer_width / 2.0 - inset - 0.5  # just inside the recess edge
+    for y in (0.0, y_in, -y_in):
+        # Just inside the lip footprint at the front, past the front lip.
+        x = cfg.front_lip_base_x + inset
+        runs = _solid_runs(insp, x, y)
+        recess_top, floor_top = runs[0]
+        assert recess_top >= lip_h + cfg.clearance - 0.1, (
+            f"recess {recess_top:.2f} shallower than lip {lip_h:.2f} at y={y}"
+        )
+        assert floor_top - recess_top >= cfg.wall - 0.1, (
+            f"floor {floor_top - recess_top:.2f} thinner than wall at y={y}"
+        )
+    # The lip footprint of the unit below fits inside the recess (clearance
+    # all round): the recess is open at the lip's edges.
+    for x in (inset + 0.1, segs[0].length - inset - 0.1):
+        assert _solid_runs(insp, x, 0.0)[0][0] >= lip_h - 0.1
+    y_edge = cfg.outer_width / 2.0 - inset - 0.1
+    assert _solid_runs(insp, segs[0].length / 2.0, y_edge)[0][0] >= lip_h - 0.1
+    # Outside the recess the bottom face is solid from z=0 (the seat).
+    assert _solid_runs(insp, segs[0].length / 2.0,
+                       # between the recess edge and the corner fillet
+                       cfg.outer_width / 2.0 - 2.5)[0][0] == pytest.approx(
+        0.0, abs=0.1)
+
+
 @pytest.mark.parametrize(
-    "length,height", [(200.0, 79.8), (L16, 87.0), (L22, 92.3)]
+    "length,height", [(200.0, 82.2), (L16, 89.4), (L22, 94.7)]
 )
 def test_default_slope_built_heights(gridfinity, tmp_path, length, height):
     # Default 2 deg soda with the stack lip: every segment's measured Z extent
-    # is 72.8 + total_length * tan(2 deg) (equal-height split).
+    # is 75.2 + total_length * tan(2 deg) (equal-height split; includes the
+    # 2.4 mm stack recess under the floor and the 2 mm lip on top).
     cfg = CanDispenserConfig(**SODA, total_length_mm=length,
                              side_pattern="solid")
     assert cfg.slope_deg == 2.0

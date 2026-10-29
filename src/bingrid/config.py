@@ -1217,6 +1217,9 @@ LIP_FRACTION = 0.30
 LIP_MIN = 6.0
 LIP_MAX_FRACTION = 0.5
 
+# Stack registration lip height cap, mm: ``stack_lip = min(STACK_LIP_MAX, wall)``.
+STACK_LIP_MAX = 3.0
+
 # One grammar, no ambiguity: an optional sign, a decimal number, optional
 # internal whitespace, then an OPTIONAL unit that is either ``in`` (any case) or
 # a literal double-quote. Anything else is rejected.
@@ -1446,6 +1449,18 @@ class CanDispenserConfig:
                 "total length too short to hold even one can after the end "
                 "reserve; lengthen the shelf or reduce the can"
             )
+        # a split dovetail shelf builds its tab from the floor slab at the
+        # first (thinnest) seam; too shallow a slope leaves no room for the
+        # snap detent (or, near 0 deg, for the tab at all):
+        if (
+            self.joint.style == "dovetail"
+            and self.segment_count > 1
+            and self.joint_tab_height < self.joint.detent_dia
+        ):
+            raise ValueError(
+                "slope too shallow for the dovetail joint; raise --slope-deg "
+                "or use --lock-style clip"
+            )
 
     # --- resolved clearance ------------------------------------------------
 
@@ -1484,12 +1499,39 @@ class CanDispenserConfig:
         return self.seg_length * math.tan(math.radians(self.slope_deg))
 
     @property
+    def stack_lip(self) -> float:
+        """Stack registration lip height proud of the top face, mm =
+        min(STACK_LIP_MAX, wall); 0 when ``stack`` is off."""
+        return min(STACK_LIP_MAX, self.wall) if self.stack else 0.0
+
+    @property
+    def stack_recess(self) -> float:
+        """Depth of the bottom-face recess the lip below seats in, mm =
+        stack_lip + clearance (so a stacked shelf rests on its full bottom
+        face, not on the lip); 0 when ``stack`` is off."""
+        return self.stack_lip + self.clearance if self.stack else 0.0
+
+    @property
+    def floor_slab(self) -> float:
+        """Floor thickness at the shelf's front (lowest) point, mm = wall +
+        stack_recess. The recess is cut under the lane, so the slab is raised
+        by its depth to keep at least one ``wall`` of floor over it."""
+        return self.wall + self.stack_recess
+
+    @property
     def outer_height(self) -> float:
-        """Shell Z (bounded by plate.usable_min), mm = floor slab (wall) +
-        vertical can envelope (lane_bore) + top rail (wall) + the per-segment
-        slope rise. Slope-inclusive per design Finding 1; the stack lip sits ON
-        the top rail and adds no height."""
-        return self.wall + self.lane_bore + self.top_rail + self.slope_rise_x
+        """Shell Z (bounded by plate.usable_min), mm = floor slab (wall +
+        stack_recess) + vertical can envelope (lane_bore) + top rail (wall) +
+        the per-segment slope rise. Slope-inclusive per design Finding 1; the
+        stack lip sits ON the top rail (proud of outer_height)."""
+        return self.floor_slab + self.lane_bore + self.top_rail + self.slope_rise_x
+
+    @property
+    def joint_tab_height(self) -> float:
+        """Dovetail tab height at the FIRST seam (the thinnest slab), mm =
+        floor slab there (floor_slab + slope_rise_x) less the ``wall`` of floor
+        kept over the socket and the socket clearance."""
+        return self.floor_slab + self.slope_rise_x - self.wall - self.clearance
 
     @property
     def shelf_height(self) -> float:
