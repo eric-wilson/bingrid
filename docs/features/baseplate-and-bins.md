@@ -99,6 +99,20 @@ bingrid drawer --width '19 1/2in' --depth '25 6/16in' --connectors
 
 Turn the whole set 180° to put the fill strip on the other side of the drawer.
 
+`--3mf` also writes `<name>_plates.3mf`, one file holding every plate as its
+own object (`ModelExporter.export_3mf_plates`). It is hand-written like the
+painted export. Each inline-mesh object is welded (strict manifold: no
+duplicate vertices, every edge shared by 2 faces).
+
+**In Bambu Studio (user-tested):** the file opens with all objects on a
+single plate. Run **Arrange** (`A`) and Bambu puts each baseplate on its own
+build plate. The file also carries `<plate>` entries and plate-grid positions
+(`PartPlate.cpp` layout: `ceil(sqrt(n))` columns, stride = bed × 1.2). Bambu
+ignores them, most likely because the file has no
+`Metadata/project_settings.config` and so loads as "geometry only". A
+fabricated print profile is deliberately not written: it's printer- and
+version-specific and trips Bambu's config validation.
+
 ## Bins
 
 Generator: `GridfinityBin` with a `BinFeature` pipeline (body, foot, hollow

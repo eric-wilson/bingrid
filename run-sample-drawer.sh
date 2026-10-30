@@ -4,7 +4,10 @@
 #
 # Run from anywhere:   ./run-sample-drawer.sh
 # Output lands in .output/drawer-samples/ (gitignored): one STL + STEP per
-# plate plus drawer_..._layout.txt showing where each plate goes.
+# plate, drawer_..._layout.txt showing where each plate goes, and (--3mf)
+# drawer_..._plates.3mf -- every plate in one file. Bambu Studio opens it with
+# all plates on one build plate; press Arrange (A) and each baseplate moves to
+# its own build plate, ready to slice/print plate by plate.
 #
 # What you get (bed 256x256 with a 10 mm margin -> 236 mm usable, max 5x5
 # full cells per plate, 1 mm total clearance per axis):
@@ -42,6 +45,7 @@ mkdir -p "$OUT"
     --width '19 1/2in' \
     --depth '25 6/16in' \
     --connectors \
+    --3mf \
     --output-dir "$OUT" \
     --no-input
 

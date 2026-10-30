@@ -408,6 +408,179 @@ class ModelExporter:
         )
         return [out_path]
 
+    # Bambu Studio lays build plates out in a grid of ceil(sqrt(n)) columns,
+    # each plate one bed size plus this gap fraction apart (PartPlate.cpp
+    # LOGICAL_PART_PLATE_GAP), rows going -Y.
+    BAMBU_PLATE_GAP = 1.0 / 5.0
+
+    @staticmethod
+    def _bambu_plate_cols(count: int) -> int:
+        """Bambu's ``compute_colum_count``: round(sqrt(n)), +1 if it rounded down."""
+        import math
+
+        value = math.sqrt(count)
+        rounded = round(value)
+        return rounded + 1 if value > rounded else rounded
+
+    def export_3mf_plates(
+        self,
+        items: "List[tuple[str, cq.Workplane]]",
+        bed: "tuple[float, float]",
+        name: str,
+    ) -> List[Path]:
+        """Export several solids as ONE ``.3mf``, one object per item.
+
+        Each ``(object_name, solid)`` becomes its own object, positioned and
+        tagged (``<plate>`` entries) for its own build plate in Bambu's layout
+        for a ``bed`` = (width, depth) mm printer. USER-TESTED: Bambu Studio
+        ignores the plate data (no ``project_settings.config`` -> "geometry
+        only" load) and opens everything on one plate; **Arrange** then puts
+        each object on its own build plate. The plate data is kept because
+        it's harmless and lets a full-project loader honor it.
+
+        Meshes are tessellated with the STL tolerances and welded (one vertex
+        per position) so Bambu's strict manifold check sees no open edges. Like
+        the painted export, no print/printer profile is written.
+        """
+        import numpy as np
+        import trimesh
+
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        out_path = self.output_dir / f"{name}.3mf"
+        bed_w, bed_d = bed
+        cols = self._bambu_plate_cols(len(items))
+        stride_x = bed_w * (1.0 + self.BAMBU_PLATE_GAP)
+        stride_y = bed_d * (1.0 + self.BAMBU_PLATE_GAP)
+
+        objects = []  # (object id, name, vertices, faces, (tx, ty))
+        with tempfile.TemporaryDirectory() as tmp:
+            for index, (obj_name, solid) in enumerate(items):
+                stl_tmp = Path(tmp) / f"plate{index}.stl"
+                cq.exporters.export(
+                    solid,
+                    str(stl_tmp),
+                    tolerance=self.stl_tolerance,
+                    angularTolerance=self.stl_angular_tolerance,
+                )
+                mesh = trimesh.load(str(stl_tmp), force="mesh")
+                mesh.merge_vertices(digits_vertex=5)
+                mesh.process(validate=True)
+                mesh.merge_vertices(digits_vertex=5)
+                # Local frame: footprint centered on the origin, bottom at z=0.
+                lo, hi = mesh.bounds
+                mesh.apply_translation(
+                    [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -lo[2]]
+                )
+                row, col = divmod(index, cols)
+                tx = col * stride_x + bed_w / 2
+                ty = -row * stride_y + bed_d / 2
+                objects.append((
+                    index + 1,
+                    obj_name,
+                    np.asarray(mesh.vertices, dtype=float),
+                    np.asarray(mesh.faces, dtype=int),
+                    (tx, ty),
+                ))
+
+        self._write_plates_3mf(out_path, objects)
+        return [out_path]
+
+    @staticmethod
+    def _write_plates_3mf(out_path: Path, objects) -> None:
+        """Write a Bambu project ``.3mf``: one inline-mesh object per plate."""
+        obj_xml, item_xml, settings_obj, settings_plate = [], [], [], []
+        for obj_id, obj_name, vertices, faces, (tx, ty) in objects:
+            name_attr = quoteattr(obj_name)
+            verts = "".join(
+                f'<vertex x="{x:.6f}" y="{y:.6f}" z="{z:.6f}"/>'
+                for x, y, z in vertices
+            )
+            tris = "".join(
+                f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in faces
+            )
+            obj_xml.append(
+                f'  <object id="{obj_id}" p:UUID="{uuid.uuid4()}" type="model">\n'
+                f'   <mesh>\n'
+                f'    <vertices>{verts}</vertices>\n'
+                f'    <triangles>{tris}</triangles>\n'
+                f'   </mesh>\n'
+                f'  </object>\n'
+            )
+            item_xml.append(
+                f'  <item objectid="{obj_id}" p:UUID="{uuid.uuid4()}" '
+                f'transform="1 0 0 0 1 0 0 0 1 {tx:.6f} {ty:.6f} 0" '
+                'printable="1"/>\n'
+            )
+            # For an inline-mesh object the part id is the object's own id
+            # (Bambu reads <part id> as the sub-object id).
+            settings_obj.append(
+                f'  <object id="{obj_id}">\n'
+                f'    <metadata key="name" value={name_attr}/>\n'
+                '    <metadata key="extruder" value="1"/>\n'
+                f'    <metadata face_count="{len(faces)}"/>\n'
+                f'    <part id="{obj_id}" subtype="normal_part">\n'
+                f'      <metadata key="name" value={name_attr}/>\n'
+                '      <metadata key="matrix" '
+                'value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n'
+                '    </part>\n'
+                '  </object>\n'
+            )
+            settings_plate.append(
+                '  <plate>\n'
+                f'    <metadata key="plater_id" value="{obj_id}"/>\n'
+                f'    <metadata key="plater_name" value={name_attr}/>\n'
+                '    <metadata key="locked" value="false"/>\n'
+                '    <model_instance>\n'
+                f'      <metadata key="object_id" value="{obj_id}"/>\n'
+                '      <metadata key="instance_id" value="0"/>\n'
+                f'      <metadata key="identify_id" value="{obj_id}"/>\n'
+                '    </model_instance>\n'
+                '  </plate>\n'
+            )
+
+        model_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<model unit="millimeter" xml:lang="en-US" '
+            'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+            'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" '
+            'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">\n'
+            ' <metadata name="Application">bingrid</metadata>\n'
+            ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
+            ' <resources>\n'
+            + "".join(obj_xml)
+            + ' </resources>\n'
+            f' <build p:UUID="{uuid.uuid4()}">\n'
+            + "".join(item_xml)
+            + ' </build>\n'
+            '</model>\n'
+        )
+        settings_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<config>\n'
+            + "".join(settings_obj)
+            + "".join(settings_plate)
+            + '</config>\n'
+        )
+        content_types = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
+            ' <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n'
+            ' <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n'
+            '</Types>\n'
+        )
+        rels = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
+            ' <Relationship Target="/3D/3dmodel.model" Id="rel-1" '
+            'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
+            '</Relationships>\n'
+        )
+        with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", content_types)
+            zf.writestr("_rels/.rels", rels)
+            zf.writestr("3D/3dmodel.model", model_xml)
+            zf.writestr("Metadata/model_settings.config", settings_xml)
+
     @staticmethod
     def _slice_at_z(trimesh, mesh, z: float):
         """Return a copy of ``mesh`` with faces split along the plane z=``z``.

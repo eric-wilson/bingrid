@@ -20,7 +20,7 @@ from ...drawer import DrawerConfig
 from ...exporter import ModelExporter, _trim
 from ...geometry import GridfinityPlate
 from ..registry import REGISTRY
-from ..schema import GeneratorSpec, OptionSpec, OptionType
+from ..schema import BoolStyle, GeneratorSpec, OptionSpec, OptionType
 from . import grid as grid_gen
 from .can import _parse_plate
 
@@ -55,6 +55,16 @@ OPTIONS = (
         "keep-out margin per side, mm (default: 10)", default=10.0,
     ),
     *(opt for opt in grid_gen.OPTIONS if opt.dest not in _GRID_SKIP),
+    OptionSpec(
+        "export_3mf", "--3mf", OptionType.BOOL,
+        "also write ONE .3mf holding every plate (in addition to the per-plate "
+        "STL/STEP); in Bambu Studio press Arrange to put each on its own "
+        "build plate",
+        default=False, bool_style=BoolStyle.POSITIVE_ON,
+        prompt_label="Combined .3mf with every plate",
+        prompt_help="also write one .3mf holding every plate (Arrange in "
+                    "Bambu puts each on its own build plate)",
+    ),
     OptionSpec(
         "output_dir", "--output-dir", OptionType.PATH,
         "directory for STL/STEP output (default: .output)",
@@ -109,6 +119,7 @@ def build_and_export(
 ) -> "list[Path]":
     base = args.name or default_name(config)
     paths: "list[Path]" = []
+    built: "list[tuple[str, object]]" = []
     for placement in config.plates:
         g = placement.grid
         model = GridfinityPlate(g).build()
@@ -117,6 +128,14 @@ def build_and_export(
             f"x{_trim(round(g.length, 1))}"
         )
         paths += exporter.export(model, g, name=plate_name)
+        if getattr(args, "export_3mf", False):
+            built.append((plate_name, model))
+    if built:
+        paths += exporter.export_3mf_plates(
+            built,
+            bed=(config.plate.width, config.plate.depth),
+            name=f"{base}_plates",
+        )
     layout_path = Path(exporter.output_dir) / f"{base}_layout.txt"
     layout_path.write_text(config.layout_text() + "\n")
     paths.append(layout_path)
