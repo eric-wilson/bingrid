@@ -21,6 +21,7 @@ from bingrid.config import (
     MIN_PATTERN_CELL,
     MIN_PRINT_WALL,
     MIN_STACK_LIP,
+    MIN_TOP_TAB,
     CanDispenserConfig,
     ScaledCanDispenserConfig,
     hex_min_gap,
@@ -201,7 +202,10 @@ def test_clamped_values_meet_minimums_and_are_reported(app_mod):
         "joint cap 1.5 -> 2.8 mm (dovetail depth + MIN_PRINT_WALL)",
         "detent dia 1 -> 1.5 mm (MIN_DETENT_DIA)",
         "detent depth 0.25 -> 0.4 mm (MIN_DETENT_DEPTH)",
+        "top pad 1.5 -> 2.4 mm (MIN_TOP_TAB + clearance)",
     )
+    assert cfg.top_pad == pytest.approx(MIN_TOP_TAB + cfg.clearance)
+    assert cfg.top_tab_height >= MIN_TOP_TAB - 1e-9
 
 
 @pytest.mark.parametrize("fit", ["snug", "normal", "loose"])
@@ -219,7 +223,10 @@ def test_clearances_unscaled(app_mod, fit):
 
 
 def test_front_lip_capped_at_can_radius_reported(app_mod):
-    cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.04")
+    # A 2.6 mm test can is too small for a bordered finger window
+    # (front-apex guard), so this lip-clamp check turns it off.
+    cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.04",
+               "--no-finger-cutout")
     assert cfg.front_lip_z == pytest.approx(cfg.can_dia / 2.0)
     assert ("front lip 0.79 -> 1.32 mm (MIN_FRONT_LIP 1.5, capped at can "
             "radius)") in cfg.adjustments
@@ -266,10 +273,21 @@ def test_tiny_single_piece_falls_back_to_solid_reported(app_mod, scale):
 
 
 def test_tiny_single_piece_slots_keep_cells(app_mod):
+    # Without the finger window, the slot next to the single-piece wedge lip
+    # is suppressed (wedge keepout) and the other one is kept.
+    cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.05",
+               "--side-pattern", "slots", "--no-finger-cutout")
+    assert cfg.side_pattern == "slots"
+    assert side_pattern_cell_count(cfg, 0) == 1
+
+
+def test_tiny_single_piece_slots_finger_window_falls_back_to_solid(app_mod):
+    # With the finger window (default) no slot keeps a full border at x0.05:
+    # the reported solid fallback, never a silent drop.
     cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.05",
                "--side-pattern", "slots")
-    assert cfg.side_pattern == "slots"
-    assert side_pattern_cell_count(cfg, 0) == 2
+    assert cfg.side_pattern == "solid"
+    assert cfg.adjustments[-1].startswith("side pattern slots -> solid")
 
 
 # --- guards re-checked at scaled dims ---------------------------------------
@@ -384,7 +402,13 @@ def test_scaled_file_names(app_mod, gridfinity, monkeypatch):
         def build_segment(self, seg):
             return seg
 
+    poses = []
+
     class FakeExporter(gridfinity.ModelExporter):
+        def can_print_orient(self, model, pose):
+            poses.append(pose)
+            return model
+
         def export(self, model, config, name):
             return [Path(f"{name}.stl")]
 
@@ -396,3 +420,5 @@ def test_scaled_file_names(app_mod, gridfinity, monkeypatch):
         "can_soda_406mm_scale0.25_seg1of2.stl",
         "can_soda_406mm_scale0.25_seg2of2.stl",
     ]
+    # Each piece is posed on end: front on its open front, back on its wall.
+    assert [p.up for p in poses] == ["+X", "-X"]

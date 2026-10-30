@@ -331,8 +331,15 @@ def test_count_driver_round_trip(config_mod, n):
     # A single-can count resolves to one short segment; with the default
     # dovetail joint the (count-independent) joint reserve would trip the
     # segment-too-short guard, so use a minimal-cap joint to exercise the
-    # capacity/length coupling in isolation.
-    joint = _min_joint(config_mod)
+    # capacity/length coupling in isolation. (Split counts also build the top
+    # dovetail, whose tip reach depth - clearance must stay >=
+    # MIN_DOVETAIL_FLARE, so the dovetail is 1.5 deep in a 2 mm cap.)
+    joint = config_mod.CanJointConfig(
+        connector=config_mod.ConnectorConfig(
+            enabled=True, width=14.0, depth=1.5, flare=0.2, clearance=0.20
+        ),
+        cap=2.0,
+    )
     d = _dispenser(config_mod, count=n, joint=joint)
     assert d.total_length == pytest.approx(d.column_reserve_x + n * d.pitch_x)
     assert d.capacity == n

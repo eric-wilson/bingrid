@@ -20,7 +20,10 @@ from bingrid.config import MIN_PRINT_WALL
 
 pytestmark = pytest.mark.integration
 
-ARGV = ["--type", "soda", "--total-length", "16in", "--scale", "0.25"]
+# Floor-down (use-frame) STLs so the existing measurements read the built
+# frame; the on-end export is covered by test_can_grip_integration.
+ARGV = ["--type", "soda", "--total-length", "16in", "--scale", "0.25",
+        "--print-orientation", "flat"]
 TOL = 0.05
 
 
@@ -110,10 +113,11 @@ def mini_solid(tmp_path_factory):
     import bingrid.cli.app as app
 
     out = tmp_path_factory.mktemp("mini_solid")
-    rc = app.main(["can", *ARGV, "--side-pattern", "solid", "--no-input",
+    rc = app.main(["can", *ARGV, "--side-pattern", "solid",
+                   "--no-finger-cutout", "--no-input",
                    "--output-dir", str(out)])
     assert rc == 0
-    cfg = _cfg("--side-pattern", "solid")
+    cfg = _cfg("--side-pattern", "solid", "--no-finger-cutout")
     stls = sorted(out.glob("*.stl"))
     return dict(cfg=cfg, segs=_can().make_segments(cfg),
                 insps=[_inspector(p) for p in stls])
@@ -123,8 +127,8 @@ def mini_solid(tmp_path_factory):
 
 def test_two_pieces_each_one_watertight_body(mini):
     names = [p.name for p in mini["stls"]]
-    assert names == ["can_soda_406mm_scale0.25_seg1of2.stl",
-                     "can_soda_406mm_scale0.25_seg2of2.stl"]
+    assert names == ["can_soda_406mm_scale0.25_flat_seg1of2.stl",
+                     "can_soda_406mm_scale0.25_flat_seg2of2.stl"]
     assert len(mini["segs"]) == 2
     for model, insp in zip(mini["models"], mini["insps"]):
         assert model.val().isValid()
@@ -206,12 +210,17 @@ def test_hex_ribs_and_border_measured(mini):
         border = min(p.exterior.distance(LinearRing(r.coords))
                      for p in polys for r in p.interiors)
         assert border >= lim, f"pattern border {border:.3f}"
-        # Each hole is one coarsened scaled cell (vertex-on-X hexagon).
+        # Each hole is one coarsened scaled cell (vertex-on-X hexagon),
+        # except exactly one bigger finger window on the front piece.
         sl = insp.slice_at(y, "y")
         cell = cfg.pattern_cell
+        circ = cell / math.cos(math.radians(30))
+        big = [ext for ext in sl.hole_extents if max(ext) > circ + 0.5]
+        assert len(big) == (1 if insp is mini["insps"][0] else 0)
         for ext in sl.hole_extents:
-            assert sorted(ext) == pytest.approx(
-                sorted((cell, cell / math.cos(math.radians(30)))), abs=0.1)
+            if max(ext) > circ + 0.5:
+                continue
+            assert sorted(ext) == pytest.approx(sorted((cell, circ)), abs=0.1)
 
 
 # --- 4. the dovetail joint mates with the full-size clearance ---------------
@@ -253,9 +262,12 @@ def test_ramp_continuous_across_seam(mini):
     front, back = mini["insps"]
     seam = mini["segs"][0].length
     tan = math.tan(math.radians(cfg.slope_deg))
+    # Back-piece probe past its floor through-slot (+ detent dimple), which
+    # the male tab fills once assembled.
+    xb = cfg.joint.connector.depth + cfg.joint.detent_depth + 0.5
     f = _lane_void(front, seam - 0.5)[0]
-    b = _lane_void(back, 0.5)[0]
-    assert b - f == pytest.approx(tan * 1.0, abs=TOL), (f, b)
+    b = _lane_void(back, xb)[0]
+    assert b - f == pytest.approx(tan * (0.5 + xb), abs=TOL), (f, b)
     # And the back piece's floor really sits one scaled rise up.
     f0 = _lane_void(front, 0.5 + cfg.wall)[0]
     assert f - f0 == pytest.approx((seam - 1.0 - cfg.wall) * tan, abs=TOL)
@@ -301,9 +313,11 @@ def test_second_miniature_stacks_seated(mini, tmp_path):
             if runs[-1][1] < cfg.shelf_height + cfg.stack_lip / 2.0:
                 continue
             lip_cols += 1
-            assert runs[0][0] >= cfg.stack_lip - TOL, (
-                f"bottom solid at z={runs[0][0]:.2f} under the lip at "
-                f"x={x - seam:+.2f} from the seam, y={y}")
+            # Chamfered lip ends: recess depth >= the LOCAL lip height.
+            local = runs[-1][1] - cfg.shelf_height
+            assert runs[0][0] >= local - TOL, (
+                f"bottom solid at z={runs[0][0]:.2f} under a {local:.2f} lip "
+                f"at x={x - seam:+.2f} from the seam, y={y}")
     assert lip_cols > 0
     # Flat bearing strip outside the recess, past the wall/fillet.
     yb = cfg.outer_width / 2.0 - cfg.wall - MIN_PRINT_WALL / 2.0
@@ -317,7 +331,11 @@ def test_second_miniature_stacks_seated(mini, tmp_path):
 def test_lane_clearance_at_least_bore(mini_solid):
     cfg = mini_solid["cfg"]
     for seg, insp in zip(mini_solid["segs"], mini_solid["insps"]):
-        xs = (cfg.wall + 0.5, seg.length / 2.0, seg.length - cfg.wall - 0.5)
+        x_front = cfg.wall + 0.5
+        if seg.female_neg:  # past the floor through-slot (+ dimple)
+            x_front = (cfg.joint.connector.depth + cfg.joint.detent_depth
+                       + 0.5)
+        xs = (x_front, seg.length / 2.0, seg.length - cfg.wall - 0.5)
         ys = (0.0, cfg.lane_width / 2.0 - 0.3, -cfg.lane_width / 2.0 + 0.3)
         for x in xs:
             for y in ys:

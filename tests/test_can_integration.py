@@ -191,6 +191,17 @@ def test_every_segment_is_one_connected_solid(
 
 # --- (b) vertical lane clearance >= lane_bore everywhere --------------------
 
+def _front_probe_x(cfg, seg):
+    """First lane probe X behind a segment's front face: past the female
+    floor through-slot (+ detent dimple), past the single-piece wedge lip,
+    else just past the front lip."""
+    if seg.female_neg:
+        return cfg.joint.connector.depth + cfg.joint.detent_depth + 1.0
+    if seg.is_front and seg.is_back:
+        return cfg.front_lip_base_x + cfg.front_lip_z + 1.0
+    return cfg.wall + 1.0
+
+
 @pytest.mark.parametrize("length", [200.0, L16, L22])
 def test_lane_clearance_at_least_bore(gridfinity, tmp_path, length):
     cfg = CanDispenserConfig(**SODA, total_length_mm=length,
@@ -199,8 +210,11 @@ def test_lane_clearance_at_least_bore(gridfinity, tmp_path, length):
         _m, insp = _local(gridfinity, tmp_path, cfg, seg, f"clr_{seg.index}")
         # Front (just past the lip / seam), middle, back (just inside the
         # back stop / seam) of every segment, on the centerline and near both
-        # side walls.
-        xs = (cfg.wall + 1.0, seg.length / 2.0, seg.length - cfg.wall - 1.0)
+        # side walls. A female front is probed past its floor through-slot
+        # (the male tab fills it once assembled); a single piece past its
+        # 45 deg wedge lip.
+        xs = (_front_probe_x(cfg, seg), seg.length / 2.0,
+              seg.length - cfg.wall - 1.0)
         ys = (0.0, cfg.lane_width / 2.0 - 1.0, -cfg.lane_width / 2.0 + 1.0)
         for x in xs:
             for y in ys:
@@ -225,16 +239,20 @@ def test_continuous_ramp_across_every_seam(gridfinity, tmp_path):
         _local(gridfinity, tmp_path, cfg, s, f"ramp_{s.index}")[1] for s in segs
     ]
     for k in range(len(segs) - 1):
-        # 1 mm either side of the seam: the ramp gains 2*tan over that gap.
+        # 1 mm before the seam and just past the female through-slot after
+        # it: the ramp gains (1 + xf) * tan over that gap.
+        xf = _front_probe_x(cfg, segs[k + 1])
         back_floor = _lane_void(insps[k], segs[k].length - 1.0)[0]
-        next_front = _lane_void(insps[k + 1], 1.0)[0]
-        assert next_front - back_floor == pytest.approx(2 * tan, abs=0.3), (
+        next_front = _lane_void(insps[k + 1], xf)[0]
+        assert next_front - back_floor == pytest.approx((1 + xf) * tan,
+                                                        abs=0.3), (
             f"sawtooth at seam {k}: {back_floor:.2f} -> {next_front:.2f}"
         )
         # Non-trivial: segment k+1's floor really sits a full rise higher.
-        front_k = _lane_void(insps[k], cfg.wall + 1.0)[0]
+        xk = _front_probe_x(cfg, segs[k])
+        front_k = _lane_void(insps[k], xk)[0]
         assert back_floor - front_k == pytest.approx(
-            (segs[k].length - cfg.wall - 2.0) * tan, abs=0.3
+            (segs[k].length - 1.0 - xk) * tan, abs=0.3
         )
     # Segment 0's floor starts one wall above the bed (solid slab under it).
     first = _lane_void(insps[0], cfg.wall + 1.0)[0]
@@ -335,8 +353,10 @@ def test_stack_recess_seats_lip_and_keeps_floor(gridfinity, tmp_path, length):
             f"floor {floor_top - recess_top:.2f} thinner than wall at y={y}"
         )
     # The lip footprint of the unit below fits inside the recess (clearance
-    # all round): the recess is open at the lip's edges.
-    for x in (inset + 0.1, segs[0].length - inset - 0.1):
+    # all round): the recess is open at the lip's edges. The X ends are 45 deg
+    # chamfers, so the full depth starts stack_recess in from the lip edge.
+    d = cfg.stack_recess
+    for x in (inset + d + 0.1, segs[0].length - inset - d - 0.1):
         assert _solid_runs(insp, x, 0.0)[0][0] >= lip_h - 0.1
     y_edge = cfg.outer_width / 2.0 - inset - 0.1
     assert _solid_runs(insp, segs[0].length / 2.0, y_edge)[0][0] >= lip_h - 0.1
@@ -375,9 +395,12 @@ def test_split_shelf_stacks_seated_across_seam(gridfinity, tmp_path):
             if runs[-1][1] < cfg.shelf_height + cfg.stack_lip / 2.0:
                 continue  # no lip on top here
             lip_cols += 1
-            assert runs[0][0] >= cfg.stack_lip - 0.05, (
-                f"bottom solid at z={runs[0][0]:.2f} under the lip at "
-                f"x={x - seam:+.2f} from the seam, y={y}"
+            # Chamfered lip ends: the recess must be at least as deep as the
+            # LOCAL lip height above it.
+            local = runs[-1][1] - cfg.shelf_height
+            assert runs[0][0] >= local - 0.05, (
+                f"bottom solid at z={runs[0][0]:.2f} under a {local:.2f} lip "
+                f"at x={x - seam:+.2f} from the seam, y={y}"
             )
     assert lip_cols > 0
     # Over the tab footprint itself (x in [seam, seam + 6]) there is no lip,
@@ -440,19 +463,21 @@ def test_single_piece_flat_seams_vs_split_tab(gridfinity, tmp_path):
 
 def test_slope_floor_front_lower_than_back(gridfinity, tmp_path):
     cfg = CanDispenserConfig(**SODA, total_length_mm=200.0,
-                             side_pattern="solid", stack=False)
+                             side_pattern="solid", stack=False,
+                             finger_cutout=False)
     seg = _segments(cfg)[0]
     assert seg.male_pos is False
     _m, insp = _local(gridfinity, tmp_path, cfg, seg, "slope")
     length = seg.length
     # The channel ceiling (top rail) is fixed and the floor rises, so the lane
-    # hole is TALLER at the front than at the back by the ramp gain.
-    front = insp.slice_at(length * 0.1, "x")
+    # hole is TALLER at the front than at the back by the ramp gain. (Front
+    # slice past the single-piece wedge lip.)
+    front = insp.slice_at(length * 0.15, "x")
     back = insp.slice_at(length * 0.9, "x")
     assert front is not None and back is not None
     front_hole_h = _xslice_hole_z(front)
     back_hole_h = _xslice_hole_z(back)
-    expected = 0.8 * length * math.tan(math.radians(cfg.slope_deg))
+    expected = 0.75 * length * math.tan(math.radians(cfg.slope_deg))
     assert (front_hole_h - back_hole_h) == pytest.approx(expected, abs=1.5)
 
     # A Y-slice through the lane centerline: the solid floor spans the full
@@ -507,7 +532,7 @@ def test_back_stop_full_height_wall(gridfinity, tmp_path):
 
 @pytest.mark.parametrize("pattern", ["hex", "slots"])
 def test_side_pattern_removes_material(gridfinity, tmp_path, pattern):
-    base_kw = dict(**SODA, count=4)
+    base_kw = dict(**SODA, count=4, finger_cutout=False)
     cfg_solid = CanDispenserConfig(side_pattern="solid", **base_kw)
     cfg_pat = CanDispenserConfig(side_pattern=pattern, **base_kw)
     seg_solid = _segments(cfg_solid)[0]
@@ -569,15 +594,17 @@ def test_joint_tab_fits_socket_in_floor_slab(gridfinity, tmp_path):
     assert joined.is_watertight
     assert _bodies(joined) == 1
 
-    # The tab lives in the solid floor slab: its top stays at least one wall
-    # below the measured rolling surface at the seam (out of the cans' path).
+    # The floor tab is FLUSH: it fills the female through-slot up to one
+    # clearance under the seam's rolling surface (the lowest solid run of
+    # the column through the tab; the top dovetail tab is the run above).
     exporter = gridfinity.ModelExporter(tmp_path)
     fi = _inspector(exporter.export(front, cfg, name="jf")[0], normalize=False)
     seam_floor = _lane_void(fi, segs[0].length - 1.0)[0]
-    tab_sl = fi.slice_at(segs[0].length + conn.depth / 2.0, "x")
-    assert tab_sl is not None
-    tab_z, _ = _xslice_zy(tab_sl)
-    assert tab_z <= seam_floor - cfg.wall + 0.2
+    seam_floor += 1.0 * math.tan(math.radians(cfg.slope_deg))
+    runs = _solid_runs(fi, segs[0].length + conn.depth / 2.0, 0.0)
+    assert runs[0][0] == pytest.approx(0.0, abs=0.1)
+    assert runs[0][1] == pytest.approx(seam_floor - cfg.clearance, abs=0.2)
+    assert runs[0][1] == pytest.approx(cfg.floor_tab_top(0), abs=0.2)
 
 
 # --- CLI split counts (inch parsing end-to-end) -----------------------------
