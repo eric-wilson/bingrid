@@ -32,9 +32,12 @@ from ...config import (
     CanJointConfig,
     ConnectorConfig,
     PlateConfig,
+    can_print_pose,
+    finger_window,
     parse_length_mm,
     parse_scale,
     scaled_can_config,
+    side_pattern_cells,
 )
 from ...exporter import ModelExporter
 from ...geometry import CanDispenser, SegmentSpec
@@ -111,6 +114,14 @@ OPTIONS = (
         prompt_help="seat one dispenser on another (on by default)",
     ),
     OptionSpec(
+        "finger_cutout", "--no-finger-cutout", OptionType.BOOL,
+        "disable the finger windows in both side walls at the lead can",
+        default=True, bool_style=BoolStyle.NEGATIVE_OFF,
+        prompt_label="Finger cutouts",
+        prompt_help="finger windows in both side walls at the lead can (on by "
+        "default)",
+    ),
+    OptionSpec(
         "gridfinity_base", "--gridfinity-base", OptionType.BOOL,
         "add a Gridfinity foot base under the front segment (default: plain "
         "flat bottom)",
@@ -118,6 +129,12 @@ OPTIONS = (
         prompt_label="Gridfinity foot base",
         prompt_help="add a Gridfinity foot base under the front segment "
         "(default: plain flat bottom)",
+    ),
+    OptionSpec(
+        "print_orientation", "--print-orientation", OptionType.CHOICE,
+        "export pose: on-end (default; front/interior pieces stand on their "
+        "front end, back/single piece on its back wall) or flat (floor down)",
+        default="on-end", choices=("on-end", "flat"),
     ),
     OptionSpec(
         "output_dir", "--output-dir", OptionType.PATH,
@@ -204,6 +221,8 @@ def build_config(args: Namespace) -> CanDispenserConfig:
         joint=joint,
         stack=args.stack,
         gridfinity_base=args.gridfinity_base,
+        finger_cutout=getattr(args, "finger_cutout", True),
+        print_orientation=getattr(args, "print_orientation", "on-end"),
     )
 
     # 6. --scale: derive the working-miniature geometry config (identity at 1).
@@ -301,9 +320,75 @@ def build_and_export(
     builder = CanDispenser(config)
     for seg in segments:
         model = builder.build_segment(seg)
+        # Built in the use frame; rotated into its print pose only here, so
+        # both the STL and the STEP come out standing on the right face.
+        model = exporter.can_print_orient(
+            model, can_print_pose(config, seg.index)
+        )
         seg_name = exporter.can_segment_name(base, seg.index, seg.count)
         paths += exporter.export(model, config, name=seg_name)
     return paths
+
+
+def _grip_lines(config: CanDispenserConfig) -> "list[str]":
+    """Summary lines for the finger cutouts, the top dovetail and the print
+    orientation (shared by the full-size and the scaled summary)."""
+    n = config.segment_count
+    lines = []
+    if config.finger_cutout:
+        _xc, _zc, r = finger_window(config)
+        where = "front piece" if n > 1 else "front end"
+        lines.append(
+            f"  finger cutouts: on ({where}, both side walls, "
+            f"{2 * r:.3g} x {2 * math.sqrt(2.0) * r:.3g} mm window)"
+        )
+    else:
+        lines.append("  finger cutouts: off")
+    if n > 1:
+        line = (
+            f"  top dovetail: {config.top_pad:g} mm pad under the roof at each "
+            "seam (no detent)"
+        )
+        if config.top_pad_extra > 0:
+            line += (
+                f", shelf raised {config.top_pad_extra:.2f} mm to keep the "
+                "lane clear"
+            )
+        lines.append(line)
+    if config.print_orientation == "flat":
+        lines.append("  print orientation: flat (floor down, as used)")
+    else:
+        lines.append(
+            "  print orientation: on-end (rotated at export; built in use "
+            "frame)"
+        )
+    poses = [can_print_pose(config, i) for i in range(n)]
+    for i, pose in enumerate(poses):
+        text = f"    seg{i + 1}of{n}: {pose.label}"
+        if not pose.forced_flat:
+            w = config.outer_width
+            if pose.up == "+Z":
+                dims = (pose.model_xmax, w, pose.model_zmax)
+            else:
+                dims = (pose.model_zmax, w, pose.model_xmax)
+            text += " (print bbox {:.1f} x {:.1f} x {:.1f} mm)".format(*dims)
+        lines.append(text)
+    if any(p.up == "+Z" for p in poses):
+        parts = (["the top tab"] if n > 1 else []) + ["the roof"]
+        if config.finger_cutout:
+            parts.append("the finger-window crown")
+        what = ", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 \
+            else parts[0]
+        lines.append(f"  note: flat prints need support under {what}")
+    if config.side_pattern == "slots" and any(p.up != "+Z" for p in poses):
+        spans = side_pattern_cells(config, 0)
+        if spans:
+            tallest = max(s[2] for s in spans)
+            lines.append(
+                f"  note: slots print as ~{tallest:.0f} mm bridges on end; hex "
+                "(default) prints cleaner"
+            )
+    return lines
 
 
 def _recover_type(config: CanDispenserConfig) -> "str | None":
@@ -341,7 +426,10 @@ def _scaled_summary(config, paths: "list[Path]") -> str:
     label = scale_label(config.scale)
     n = config.segment_count
     split = n > 1
-    joint_desc = "dovetail (snap-detent)" if split else "none (single piece)"
+    joint_desc = (
+        "dovetail (snap-detent) + top dovetail" if split
+        else "none (single piece)"
+    )
     pieces = "pieces" if n != 1 else "piece"
     lines = [
         f"Built can dispenser: {head} "
@@ -368,6 +456,7 @@ def _scaled_summary(config, paths: "list[Path]") -> str:
         f"  clearances kept full-size: {config.clearance:.2f} mm "
         f"(fit {config.fit}: lane, dovetail, stack recess)"
     )
+    lines += _grip_lines(config)
     lines += [f"  wrote {path}" for path in paths]
     return "\n".join(lines)
 
@@ -393,7 +482,10 @@ def summary(config: CanDispenserConfig, paths: "list[Path]") -> str:
 
     # A single piece has no seam; a split shelf joins with the integrated
     # dovetail.
-    joint_desc = "dovetail (snap-detent)" if split else "none (single piece)"
+    joint_desc = (
+        "dovetail (snap-detent) + top dovetail" if split
+        else "none (single piece)"
+    )
 
     lines = [
         f"Built can dispenser: {head} "
@@ -406,6 +498,7 @@ def summary(config: CanDispenserConfig, paths: "list[Path]") -> str:
         f"stack: {'on' if config.stack else 'off'}, "
         f"gridfinity base: {'on' if config.gridfinity_base else 'off'}",
     ]
+    lines += _grip_lines(config)
     lines += [f"  wrote {path}" for path in paths]
     return "\n".join(lines)
 

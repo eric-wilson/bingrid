@@ -1564,6 +1564,8 @@ class CanDispenserConfig:
     joint: CanJointConfig = CanJointConfig()
     stack: bool = True             # vertical stacking interface
     gridfinity_base: bool = False  # optional Gridfinity foot/socket base
+    finger_cutout: bool = True     # finger windows in both side walls (front)
+    print_orientation: str = "on-end"  # "on-end" / "flat" export pose
 
     def __post_init__(self) -> None:
         for name in ("can_dia", "can_length", "wall"):
@@ -1577,6 +1579,8 @@ class CanDispenserConfig:
             raise ValueError("side_pattern must be 'hex', 'slots' or 'solid'")
         if self.fit not in FIT_PRESETS:
             raise ValueError("fit must be 'snug', 'normal' or 'loose'")
+        if self.print_orientation not in ("on-end", "flat"):
+            raise ValueError("print_orientation must be 'on-end' or 'flat'")
         # exactly one driver:
         if (self.total_length_mm is None) == (self.count is None):
             raise ValueError(
@@ -1645,6 +1649,55 @@ class CanDispenserConfig:
             raise ValueError(
                 "slope too shallow for the dovetail joint; raise --slope-deg"
             )
+        self._check_extras()
+
+    def _check_extras(self) -> None:
+        """Top-dovetail (T1-T3) and finger-cutout (F) guards, run LAST.
+
+        ``ScaledCanDispenserConfig`` overrides this to run its own
+        dovetail-fits-the-cross-section guard first (message precedence)."""
+        if self.segment_count > 1:
+            c = self.clearance
+            conn = self.joint.connector
+            # T1 (defensive: TOP_PAD_THICKNESS and the --scale clamp keep it)
+            if self.top_pad - c < MIN_TOP_TAB - 1e-9:
+                raise ValueError("top dovetail pad too thin for the joint")
+            # T2
+            if conn.inner_width + 2 * MIN_PRINT_WALL > self.lane_width + 1e-9:
+                raise ValueError(
+                    "top dovetail joint does not fit the lane width"
+                )
+            # T3 (defensive: MIN_DOVETAIL_DEPTH keeps it under --scale)
+            if conn.depth - c < MIN_DOVETAIL_FLARE - 1e-9:
+                raise ValueError(
+                    "top dovetail too shallow for the fit clearance"
+                )
+        if not self.finger_cutout:
+            return
+        msg = "finger cutout does not fit this can/shelf; use --no-finger-cutout"
+        b = self.pattern_wall
+        lemon = finger_window_polygon(self)
+        xc, zc, r = finger_window(self)
+        x_front = xc - math.sqrt(2.0) * r
+        x_back = xc + math.sqrt(2.0) * r
+        if x_front < self.front_lip_base_x + b - 1e-9:
+            raise ValueError(msg)
+        # (defensive: the front-apex check above always binds first)
+        if finger_floor_margin(self, lemon) < -1e-9:
+            raise ValueError(msg)
+        if zc + r > channel_top_z(self) - b + 1e-9:
+            raise ValueError(msg)
+        if x_back > self.seg_length - b + 1e-9:
+            raise ValueError(msg)
+        if _polygon_gap(lemon, front_lip_polygon(self)) < b - 1e-9:
+            raise ValueError(msg)
+        if self.segment_count > 1:
+            male, _female = pad_polygons(self, 0)
+            if _polygon_gap(lemon, male) < b - 1e-9:
+                raise ValueError(
+                    "finger cutout collides with the top dovetail pad; use "
+                    "--no-finger-cutout"
+                )
 
     # --- resolved clearance ------------------------------------------------
 
@@ -1749,8 +1802,47 @@ class CanDispenserConfig:
         so the top is flat across the whole shelf and any two shelves with the
         same seg_length / segment_count stack and register. The back segment has
         exactly ``lane_bore`` of clearance at its back; segments further forward
-        have extra headroom. Equals ``outer_height`` for a single piece."""
-        return self.outer_height + (self.segment_count - 1) * self.slope_rise_x
+        have extra headroom. Equals ``outer_height`` for a single piece.
+
+        A split shelf also adds :attr:`top_pad_extra` (0 unless the top
+        dovetail pad would otherwise reach into the lane envelope)."""
+        return (
+            self.outer_height
+            + (self.segment_count - 1) * self.slope_rise_x
+            + self.top_pad_extra
+        )
+
+    # --- top dovetail (split shelves) --------------------------------------
+
+    @property
+    def top_pad(self) -> float:
+        """Thickness of the pad under the roof hosting the top dovetail, mm."""
+        return TOP_PAD_THICKNESS
+
+    @property
+    def top_tab_height(self) -> float:
+        """Z height of the top dovetail tab, mm = top_pad - clearance (the
+        socket stops at the roof underside, leaving ``clearance`` above)."""
+        return self.top_pad - self.clearance
+
+    @property
+    def top_pad_extra(self) -> float:
+        """Extra shelf height so the top pad never enters the lane envelope,
+        mm. The binding point is the LAST seam's female pad bottom corner
+        (local x = cap), where the headroom over lane_bore is
+        ``slope_rise_x - cap * tan``. 0 for a single piece (no pad)."""
+        if self.segment_count <= 1:
+            return 0.0
+        tan = math.tan(math.radians(self.slope_deg))
+        return max(0.0, self.top_pad + self.joint.cap * tan - self.slope_rise_x)
+
+    def floor_tab_top(self, seam: int) -> float:
+        """Top Z of the flush male floor tab at seam ``seam`` (between pieces
+        ``seam`` and ``seam + 1``), mm = that seam's floor top - clearance."""
+        return (
+            floor_top_z(self, seam * self.slope_rise_x, self.seg_length)
+            - self.clearance
+        )
 
     @property
     def front_lip_z(self) -> float:
@@ -1897,6 +1989,16 @@ MIN_DOVETAIL_DEPTH = 2.0
 MIN_DOVETAIL_FLARE = 1.0
 MIN_DETENT_DIA = 1.5
 MIN_DETENT_DEPTH = 0.4
+
+# Top dovetail (split shelves): full-size pad thickness under the roof, and the
+# smallest top tab that still locks (the --scale clamp keeps top_pad >=
+# MIN_TOP_TAB + clearance). See can-storage.md "Top dovetail".
+TOP_PAD_THICKNESS = 6.0
+MIN_TOP_TAB = 2.0
+
+# Finger window radius as a fraction of the can diameter (the window is a
+# double-pointed "lemon" 2r tall x 2*sqrt(2)*r long). See "Finger cutouts".
+FINGER_FRACTION = 0.25
 
 _SCALE_DECIMAL_RE = re.compile(r"^\d*\.?\d+$")
 _SCALE_FRACTION_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)$")
@@ -2112,18 +2214,268 @@ def hex_web_for(cell: float, start: float = MIN_PRINT_WALL,
 def side_pattern_cell_count(cfg: CanDispenserConfig, index: int) -> int:
     """Cells the side pattern actually cuts on segment ``index`` (0 when the
     field is empty or the pattern is solid), using the geometry's own
-    placement helpers."""
+    placement helpers -- AFTER the keepout filter (finger window, top pads,
+    single-piece wedge lip), so it counts exactly what is cut."""
+    return len(side_pattern_cells(cfg, index))
+
+
+# ---------------------------------------------------------------------------
+# Grip / top-dovetail / print-pose helpers (pure, CadQuery-free). Every
+# polygon is a CCW list of (x, z) vertices in the segment's local use frame,
+# so _inside_convex / _convex_distance work on them; the geometry extrudes the
+# SAME vertex lists, so guards, keepouts and cuts match exactly.
+# ---------------------------------------------------------------------------
+
+_ARC_SAMPLES = 64
+
+
+def channel_top_z(cfg: CanDispenserConfig) -> float:
+    """Underside of the roof (top rail), mm -- the same on every segment."""
+    return cfg.bottom_z + cfg.shelf_height - cfg.top_rail
+
+
+def signed_area(poly) -> float:
+    """Shoelace signed area of an (x, z) polygon (> 0 when CCW)."""
+    n = len(poly)
+    return 0.5 * sum(
+        poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1]
+        for i in range(n)
+    )
+
+
+def _segments_cross(a, b, c, d) -> bool:
+    def orient(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    d1, d2 = orient(c, d, a), orient(c, d, b)
+    d3, d4 = orient(a, b, c), orient(a, b, d)
+    return (d1 * d2 < 0) and (d3 * d4 < 0)
+
+
+def _polygon_gap(pa, pb) -> float:
+    """Minimum distance between two convex CCW polygons, 0 if they overlap.
+
+    Like :func:`_convex_distance` but also catches a crossing overlap (edges
+    intersect with no vertex of either inside the other)."""
+    na, nb = len(pa), len(pb)
+    for i in range(na):
+        for j in range(nb):
+            if _segments_cross(pa[i], pa[(i + 1) % na],
+                               pb[j], pb[(j + 1) % nb]):
+                return 0.0
+    return _convex_distance(pa, pb)
+
+
+def finger_window(cfg: CanDispenserConfig) -> "tuple[float, float, float]":
+    """``(xc, zc, r)`` of the finger window's circle on the front piece: the
+    nominal lead-can center (one lane radius behind the lip, one lane radius
+    over the floor) and ``r = FINGER_FRACTION * can_dia``."""
+    r_lane = cfg.lane_bore / 2.0
+    xc = cfg.front_lip_base_x + r_lane
+    zc = floor_top_z(cfg, 0.0, xc) + r_lane
+    return xc, zc, FINGER_FRACTION * cfg.can_dia
+
+
+def finger_window_polygon(cfg: CanDispenserConfig) -> "list[tuple[float, float]]":
+    """The double-pointed "lemon" finger window, CCW (x, z).
+
+    A circle of radius r keeps its top arc (45..135 deg) and bottom arc
+    (225..315 deg); the two 45 deg tangents from each arc end meet in a 90 deg
+    apex on the X axis at ``xc +/- sqrt(2) r``. Every boundary is at most 45
+    deg from vertical whether +X or -X points up, so it prints without sag
+    standing on either end (and the lower half is the round "U")."""
+    xc, zc, r = finger_window(cfg)
+    k = math.sqrt(2.0) * r
+    pts = [(xc + k, zc)]
+    for i in range(_ARC_SAMPLES + 1):
+        a = math.radians(45.0 + 90.0 * i / _ARC_SAMPLES)
+        pts.append((xc + r * math.cos(a), zc + r * math.sin(a)))
+    pts.append((xc - k, zc))
+    for i in range(_ARC_SAMPLES + 1):
+        a = math.radians(225.0 + 90.0 * i / _ARC_SAMPLES)
+        pts.append((xc + r * math.cos(a), zc + r * math.sin(a)))
+    return pts
+
+
+def finger_floor_margin(cfg: CanDispenserConfig, polygon) -> float:
+    """Clearance from the front piece's sloped floor to ``polygon`` beyond
+    the required ``pattern_wall`` border, mm (negative -> the guard raises).
+    The floor is linear in x and the window convex, so the vertex minimum is
+    the true minimum."""
+    return min(z - floor_top_z(cfg, 0.0, x) for x, z in polygon) - cfg.pattern_wall
+
+
+def wedge_polygon(cfg: CanDispenserConfig) -> "list[tuple[float, float]]":
+    """Single-piece 45 deg front-lip wedge, CCW (x, z), buried ``wall / 2``
+    into the floor. Its inner face runs at exactly 45 deg from the lip top
+    (x = wall) down into the floor, so the lip prints without a ceiling when
+    the single piece stands on its back wall (-X up)."""
+    f0 = floor_top_z(cfg, 0.0, 0.0)
+    h, w, d = cfg.front_lip_z, cfg.front_lip_base_x, cfg.wall / 2.0
+    return [(0.0, f0 - d), (w + h + d, f0 - d), (w, f0 + h), (0.0, f0 + h)]
+
+
+def front_lip_polygon(cfg: CanDispenserConfig) -> "list[tuple[float, float]]":
+    """The front lip's XZ footprint, CCW: the wedge on a single piece, the
+    plain ``wall``-thick box on the front piece of a split shelf."""
+    if cfg.segment_count == 1:
+        return wedge_polygon(cfg)
+    f0 = floor_top_z(cfg, 0.0, 0.0)
+    w, h = cfg.front_lip_base_x, cfg.front_lip_z
+    return [(0.0, f0), (w, f0), (w, f0 + h), (0.0, f0 + h)]
+
+
+def pad_polygons(cfg: CanDispenserConfig, index: int):
+    """``(male_pad, female_pad)`` XZ polygons (CCW) of segment ``index``;
+    either is ``None`` when that seam face has no top dovetail.
+
+    Each pad hangs ``top_pad`` under the roof, ``cap`` long at the seam face,
+    and its interior-facing side is a 45 deg chamfer buried half a roof
+    thickness into the roof (|dx| == |dz| == top_pad + top_rail / 2), so it
+    is self-supporting standing on either end."""
+    n = cfg.segment_count
+    if n <= 1:
+        return None, None
+    length = cfg.seg_length
+    cap = cfg.joint.cap
+    ct = channel_top_z(cfg)
+    z_pb = ct - cfg.top_pad
+    z_top = ct + cfg.top_rail / 2.0
+    ext = cfg.top_pad + cfg.top_rail / 2.0
+    male = female = None
+    if index < n - 1:
+        male = [
+            (length - cap, z_pb),
+            (length, z_pb),
+            (length, z_top),
+            (length - cap - ext, z_top),
+        ]
+    if index > 0:
+        female = [
+            (0.0, z_pb),
+            (cap, z_pb),
+            (cap + ext, z_top),
+            (0.0, z_top),
+        ]
+    return male, female
+
+
+def pattern_keepouts(cfg: CanDispenserConfig, index: int):
+    """Convex CCW (x, z) regions the side pattern must keep a full border
+    from on segment ``index``: the finger window (front piece), the
+    single-piece wedge lip, and the top dovetail pads."""
+    keep = []
+    if index == 0 and cfg.finger_cutout:
+        keep.append(finger_window_polygon(cfg))
+    if cfg.segment_count == 1:
+        keep.append(wedge_polygon(cfg))
+    for pad in pad_polygons(cfg, index):
+        if pad is not None:
+            keep.append(pad)
+    return keep
+
+
+def _stadium(x: float, z0: float, height: float, cell: float,
+             samples: int = 16) -> "list[tuple[float, float]]":
+    """CCW polygon of a vertical slot ``cell`` wide spanning [z0, z0+height]."""
+    r = cell / 2.0
+    lo, hi = z0 + r, z0 + height - r
+    pts = []
+    for i in range(samples + 1):
+        a = math.pi + math.pi * i / samples
+        pts.append((x + r * math.cos(a), lo + r * math.sin(a)))
+    for i in range(samples + 1):
+        a = math.pi * i / samples
+        pts.append((x + r * math.cos(a), hi + r * math.sin(a)))
+    return pts
+
+
+def filter_cells(cells, polygon_of, keepouts, border: float):
+    """Drop every WHOLE cell closer than ``border`` (+0.05 for arc sampling)
+    to any keepout, so the rib next to a keepout is never thinner than the
+    pattern border. Cells are never clipped."""
+    if not keepouts:
+        return list(cells)
+    kept = []
+    for cell in cells:
+        poly = polygon_of(cell)
+        if all(_polygon_gap(poly, k) >= border + 0.05 for k in keepouts):
+            kept.append(cell)
+    return kept
+
+
+def side_pattern_cells(cfg: CanDispenserConfig, index: int,
+                       length: "float | None" = None,
+                       floor_base_z: "float | None" = None):
+    """The keepout-filtered side-pattern cells of segment ``index``: hex
+    ``(x, z)`` centers or slot ``(x, z0, height)`` spans ([] when solid or
+    the field is empty). The single source the geometry and the counts use."""
     if cfg.side_pattern == "solid":
-        return 0
-    field = side_pattern_field(cfg, cfg.seg_length, index * cfg.slope_rise_x)
+        return []
+    if length is None:
+        length = cfg.seg_length
+    if floor_base_z is None:
+        floor_base_z = index * cfg.slope_rise_x
+    field = side_pattern_field(cfg, length, floor_base_z)
     if field is None:
-        return 0
+        return []
     x0, x1, z1, floor_at = field
+    cell, web = cfg.pattern_cell, cfg.pattern_web
+    keep = pattern_keepouts(cfg, index)
     if cfg.side_pattern == "slots":
-        return len(slot_cell_spans(x0, x1, floor_at, z1, cfg.pattern_cell,
-                                   cfg.pattern_web))
-    return len(hex_cell_centers(x0, x1, floor_at, z1, cfg.pattern_cell,
-                                cfg.pattern_web))
+        spans = slot_cell_spans(x0, x1, floor_at, z1, cell, web)
+        return filter_cells(spans, lambda s: _stadium(s[0], s[1], s[2], cell),
+                            keep, cfg.pattern_wall)
+    centers = hex_cell_centers(x0, x1, floor_at, z1, cell, web)
+    return filter_cells(centers, lambda c: _hexagon(c[0], c[1], cell),
+                        keep, cfg.pattern_wall)
+
+
+@dataclass(frozen=True)
+class CanPrintPose:
+    """How one exported piece lies on the bed (see "Print orientation").
+
+    ``up`` is the model axis that points up on the bed (``"+X"`` / ``"-X"``
+    / ``"+Z"``); ``model_xmax`` / ``model_zmax`` are the use-frame bounds the
+    exporter centers with (x in [0, model_xmax], z in [0, model_zmax])."""
+
+    up: str
+    label: str
+    model_xmax: float
+    model_zmax: float
+    forced_flat: bool = False
+
+
+def can_print_pose(cfg: CanDispenserConfig, index: int) -> CanPrintPose:
+    """The export pose of segment ``index`` (pure; used by summary and
+    exporter). on-end: front / interior pieces stand on their x = 0 end
+    (front opening / female seam) with the male tabs up (+X up); the back
+    piece and a single piece stand on their solid back wall (-X up). flat:
+    floor down. A Gridfinity-footed front piece is always floor down."""
+    n = cfg.segment_count
+    male = index < n - 1
+    xmax = cfg.seg_length
+    if male:
+        xmax += cfg.joint.connector.depth + cfg.joint.detent_depth
+    zmax = cfg.shelf_height + cfg.stack_lip
+    if cfg.gridfinity_base and index == 0:
+        return CanPrintPose(
+            "+Z",
+            "floor down on its Gridfinity foot (forced flat: the foot must "
+            "sit on the bed)",
+            xmax, zmax, forced_flat=True,
+        )
+    if cfg.print_orientation == "flat":
+        return CanPrintPose("+Z", "floor down", xmax, zmax)
+    if index == n - 1:
+        return CanPrintPose("-X", "stands on its back wall", xmax, zmax)
+    if index == 0:
+        return CanPrintPose(
+            "+X", "stands on its open front end, dovetail tabs up", xmax, zmax
+        )
+    return CanPrintPose(
+        "+X", "stands on its female seam end, dovetail tabs up", xmax, zmax
+    )
 
 
 def _mm(v: float) -> str:
@@ -2151,17 +2503,26 @@ class ScaledCanDispenserConfig(CanDispenserConfig):
     pattern_wall_mm: float = PATTERN_WALL
     pattern_web_mm: float = PATTERN_WALL
     stack_inset_mm: float = STACK_INSET
+    top_pad_mm: float = TOP_PAD_THICKNESS
     adjustments: "tuple[str, ...]" = ()
 
     def __post_init__(self) -> None:
         if self.layout is None:
             raise ValueError("ScaledCanDispenserConfig needs its full-size layout")
         super().__post_init__()  # inherited guards first (tab guard wins)
+
+    def _check_extras(self) -> None:
         # The joint exists only on a split shelf; a single piece has no dovetail.
+        # Runs before the top-dovetail / finger guards (message precedence).
         if (self.segment_count > 1
                 and self.joint.connector.inner_width + 2 * MIN_PRINT_WALL
                 > self.outer_width + 1e-9):
             raise ValueError("dovetail joint does not fit the scaled cross-section")
+        super()._check_extras()
+
+    @property
+    def top_pad(self) -> float:
+        return self.top_pad_mm
 
     @property
     def segment_count(self) -> int:
@@ -2306,6 +2667,10 @@ def _build_scaled(full: CanDispenserConfig, s: float) -> CanDispenserConfig:
                        "MIN_DETENT_DIA", record=split)
     detent_depth = clamp("detent depth", fj.detent_depth * s, MIN_DETENT_DEPTH,
                          "MIN_DETENT_DEPTH", record=split)
+    # Top dovetail pad: thick enough for a MIN_TOP_TAB tab plus the
+    # (full-size) clearance above it.
+    top_pad = clamp("top pad", full.top_pad * s, MIN_TOP_TAB + clearance,
+                    "MIN_TOP_TAB + clearance", record=split)
     joint = CanJointConfig(
         connector=ConnectorConfig(
             enabled=fc.enabled, width=width, depth=depth, flare=flare,
@@ -2329,6 +2694,8 @@ def _build_scaled(full: CanDispenserConfig, s: float) -> CanDispenserConfig:
         joint=joint,
         stack=full.stack,
         gridfinity_base=full.gridfinity_base,
+        finger_cutout=full.finger_cutout,
+        print_orientation=full.print_orientation,
         scale=s,
         layout=full,
         front_lip_mm=front_lip,
@@ -2337,6 +2704,7 @@ def _build_scaled(full: CanDispenserConfig, s: float) -> CanDispenserConfig:
         pattern_wall_mm=border,
         pattern_web_mm=web,
         stack_inset_mm=stack_inset,
+        top_pad_mm=top_pad,
         adjustments=tuple(adj),
     )
 

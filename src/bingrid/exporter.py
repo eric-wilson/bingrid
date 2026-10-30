@@ -123,7 +123,9 @@ class ModelExporter:
         Pattern: ``can_<type-or-custom>_<len>mm`` with optional tags
         ``_scale<S>`` (a ``--scale`` working miniature; S at 4 significant
         digits, the type/length are the full-size layout's),
-        ``_nostack`` (stacking off), ``_gf`` (gridfinity base on). A 406 mm soda dispenser -> ``can_soda_406mm``; a
+        ``_nostack`` (stacking off), ``_nofinger`` (finger cutouts off),
+        ``_gf`` (gridfinity base on), ``_flat`` (``--print-orientation flat``,
+        last). A 406 mm soda dispenser -> ``can_soda_406mm``; a
         custom 70x120 can -> ``can_70x120_406mm``. Floats use the same
         :func:`_trim` helper the bin/holder names use. The preset name is
         recovered via a LAZY import of ``cans`` (keeping the module import path
@@ -148,8 +150,12 @@ class ModelExporter:
             name += f"_scale{scale:.4g}"
         if not config.stack:
             name += "_nostack"
+        if not config.finger_cutout:
+            name += "_nofinger"
         if config.gridfinity_base:
             name += "_gf"
+        if config.print_orientation == "flat":
+            name += "_flat"
         return name
 
     def can_segment_name(self, base: str, index: int, count: int) -> str:
@@ -158,6 +164,30 @@ class ModelExporter:
         e.g. ``can_default_name`` + ``(0, 2)`` -> ``can_soda_406mm_seg1of2``.
         """
         return f"{base}_seg{index + 1}of{count}"
+
+    def can_print_orient(self, model: cq.Workplane, pose) -> cq.Workplane:
+        """Rotate a use-frame can segment into its print pose (export only).
+
+        ``pose`` is a :class:`~bingrid.config.CanPrintPose`; only its ``up``,
+        ``model_xmax`` and ``model_zmax`` are read (the use-frame bounds are
+        x in [0, xmax], y centered, z in [0, zmax]), so the result has min
+        z = 0 and is centered in XY without reading a (loose) OCC bbox.
+
+        * ``+Z``: unchanged (floor down).
+        * ``+X`` up: -90 deg about +Y (x' = -z, z' = x), the x = 0 end on the bed.
+        * ``-X`` up: +90 deg about +Y (x' = z, z' = -x), the x = xmax end on the bed.
+        """
+        if pose.up == "+Z":
+            return model
+        if pose.up == "+X":
+            return model.rotate((0, 0, 0), (0, 1, 0), -90).translate(
+                (pose.model_zmax / 2.0, 0.0, 0.0)
+            )
+        if pose.up == "-X":
+            return model.rotate((0, 0, 0), (0, 1, 0), 90).translate(
+                (-pose.model_zmax / 2.0, 0.0, pose.model_xmax)
+            )
+        raise ValueError(f"unknown print pose {pose.up!r}")
 
     def export(
         self,

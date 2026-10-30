@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Callable, Iterator, List, Tuple
+from typing import Iterator, List, Tuple
 
 import cadquery as cq
 
@@ -31,10 +31,13 @@ from .config import (
     PATTERN_WALL,
     STACK_INSET,
     Plane,
+    channel_top_z,
+    finger_window_polygon,
     floor_top_z,
-    hex_cell_centers,
+    pad_polygons,
+    side_pattern_cells,
     side_pattern_field,
-    slot_cell_spans,
+    wedge_polygon,
 )
 
 
@@ -1376,6 +1379,18 @@ def _channel_top_z(config: CanDispenserConfig) -> float:
     return config.bottom_z + config.shelf_height - config.top_rail
 
 
+def _xz_prism(points, width: float) -> cq.Workplane:
+    """Extrude a closed (x, z) polygon ``width`` across Y, centered on y = 0."""
+    return (
+        cq.Workplane("XZ")
+        .polyline(list(points))
+        .close()
+        .extrude(width)
+        # extrude is in -Y from the XZ plane; recenter on y = 0.
+        .translate((0.0, width / 2.0, 0.0))
+    )
+
+
 def _lane_channel(
     config: CanDispenserConfig, length: float, height: float, over: float = 2.0
 ) -> cq.Workplane:
@@ -1510,6 +1525,13 @@ class FrontLipFeature(DispenserFeature):
     ) -> cq.Workplane:
         if not segment.is_front:
             return model
+        if segment.is_back:
+            # Single piece: it prints standing on its back wall (-X up), where
+            # a vertical lip's inner face would be a lane-wide ceiling. A 45
+            # deg wedge (same height, buried in the floor) prints cleanly.
+            return model.union(
+                _xz_prism(wedge_polygon(config), config.lane_width)
+            )
         front_floor_top = _floor_top_z(config, segment, 0.0)
         lip = (
             cq.Workplane("XY")
@@ -1585,12 +1607,16 @@ class SidePatternFeature(DispenserFeature):
         field = side_pattern_field(config, segment.length, segment.floor_base_z)
         if field is None:
             return model
-        field_x0, field_x1, field_z1, floor_at = field
         # Cut depth punches both side walls (over-cut beyond the full width).
         y_depth = config.outer_width + 2.0
-        tools = self._pattern_tools(
-            config, field_x0, field_x1, floor_at, field_z1, y_depth
+        # Cells near a keepout (finger window, top dovetail pads, single-piece
+        # wedge lip) are dropped whole by config.side_pattern_cells, so no rib
+        # next to them is thinner than the pattern border and no full-width
+        # tool tunnels through the wedge.
+        cells = side_pattern_cells(
+            config, segment.index, segment.length, segment.floor_base_z
         )
+        tools = self._pattern_tools(config, cells, y_depth)
         for tool in tools:
             model = model.cut(tool)
         return model
@@ -1598,26 +1624,19 @@ class SidePatternFeature(DispenserFeature):
     def _pattern_tools(
         self,
         config: CanDispenserConfig,
-        x0: float,
-        x1: float,
-        floor_at: "Callable[[float], float]",
-        z1: float,
+        cells,
         y_depth: float,
     ) -> "List[cq.Workplane]":
-        cell, web = config.pattern_cell, config.pattern_web
+        cell = config.pattern_cell
         if config.side_pattern == "slots":
-            return self._slot_tools(x0, x1, floor_at, z1, y_depth, cell, web)
-        return self._hex_tools(x0, x1, floor_at, z1, y_depth, cell, web)
+            return self._slot_tools(cells, y_depth, cell)
+        return self._hex_tools(cells, y_depth, cell)
 
     @staticmethod
     def _slot_tools(
-        x0: float,
-        x1: float,
-        floor_at: "Callable[[float], float]",
-        z1: float,
+        spans,
         y_depth: float,
         cell: float = PATTERN_CELL,
-        web: float = PATTERN_WALL,
     ) -> "List[cq.Workplane]":
         """Vertical rounded-rect slots, ``PATTERN_CELL`` wide on a
         ``PATTERN_CELL + PATTERN_WALL`` step, from the local floor border
@@ -1628,7 +1647,7 @@ class SidePatternFeature(DispenserFeature):
         rect filleted to ``r - 1e-6``; that near-full fillet leaves a ~1e-6 mm
         flat sliver which tessellates into a broken, non-watertight mesh."""
         tools: "List[cq.Workplane]" = []
-        for x, z0, slot_h in slot_cell_spans(x0, x1, floor_at, z1, cell, web):
+        for x, z0, slot_h in spans:
             slot = (
                 cq.Workplane("XZ")
                 .slot2D(slot_h, cell, angle=90)
@@ -1645,13 +1664,9 @@ class SidePatternFeature(DispenserFeature):
 
     @staticmethod
     def _hex_tools(
-        x0: float,
-        x1: float,
-        floor_at: "Callable[[float], float]",
-        z1: float,
+        centers,
         y_depth: float,
         cell: float = PATTERN_CELL,
-        web: float = PATTERN_WALL,
     ) -> "List[cq.Workplane]":
         """A honeycomb of hexagonal holes tiling the interior field, offset row
         to row, each ``PATTERN_CELL`` flat-to-flat with a ``PATTERN_WALL`` web.
@@ -1661,7 +1676,7 @@ class SidePatternFeature(DispenserFeature):
         with the slope and never reaches the floor."""
         tools: "List[cq.Workplane]" = []
         circ = cell / math.cos(math.radians(30))  # circumradius diameter basis
-        for x, z in hex_cell_centers(x0, x1, floor_at, z1, cell, web):
+        for x, z in centers:
             hexa = (
                 cq.Workplane("XZ")
                 .polygon(6, circ)
@@ -1686,11 +1701,15 @@ class SegmentJointFeature(DispenserFeature):
 
     * ``male_pos`` (the ``+X`` / back face): UNIONS a vertical dovetail tab
       projecting ``connector.depth`` past ``x = seg_length``, standing on
-      ``bottom_z`` and ``tab_height`` tall, with a snap-detent bump on its tip.
+      ``bottom_z`` and flush with the female through-slot (seam floor -
+      clearance), with a snap-detent bump on its tip at the original
+      ``tab_height`` mid height.
     * ``female_neg`` (the ``-X`` / front face): CUTS the matching socket into
-      the slab at ``x in [0, depth]``, open at the bottom face and stopping one
-      ``wall`` (minus clearance) under the floor top, with a detent dimple at
-      its inner end.
+      the slab at ``x in [0, depth]`` as a THROUGH-slot (open at the bottom
+      face and up into the lane, so the back piece drops past the top
+      dovetail tab -- :class:`TopJointFeature`), with a detent dimple at its
+      inner end. The male tab is FLUSH (``seam floor - clearance`` tall) and
+      fills it; the detent keeps the original ``tab_height`` datum.
 
     Assembly: lower the back segment straight down onto the front segment's
     tab. The dovetail flare locks the seam against pulling apart along X, and
@@ -1721,16 +1740,44 @@ class SegmentJointFeature(DispenserFeature):
         connector = config.joint.connector
         length = segment.length
         if segment.male_pos:
-            h = self.tab_height(config, _floor_top_z(config, segment, length))
-            if h > 0:
+            seam_floor = _floor_top_z(config, segment, length)
+            h_old = self.tab_height(config, seam_floor)
+            h_tab = self._male_prism_height(config, seam_floor)
+            if h_tab > 0:
                 model = model.union(
-                    self._male_tab(config, connector, length, h)
+                    self._male_tab(config, connector, length, h_tab, h_old)
                 )
         if segment.female_neg:
-            h = self.tab_height(config, _floor_top_z(config, segment, 0.0))
-            if h > 0:
-                model = model.cut(self._female_socket(config, connector, h))
+            h_old = self.tab_height(config, _floor_top_z(config, segment, 0.0))
+            top = self._female_slot_top(config, segment)
+            model = model.cut(
+                self._female_socket(config, connector, top, h_old)
+            )
         return model
+
+    @staticmethod
+    def _male_prism_height(
+        config: CanDispenserConfig, seam_floor_z: float
+    ) -> float:
+        """Height of the FLUSH male floor tab, mm: it fills the female
+        through-slot up to ``clearance`` under the seam's floor top, so the
+        lane floor over the seam has no pit (Decision 1c)."""
+        return seam_floor_z - config.bottom_z - config.clearance
+
+    @staticmethod
+    def _female_slot_top(
+        config: CanDispenserConfig, segment: SegmentSpec
+    ) -> float:
+        """Top Z of the female floor slot cut, mm: 1 mm over the floor top at
+        the slot's inner end, i.e. a THROUGH-slot open into the lane, so the
+        back piece drops past the front piece's top dovetail tab."""
+        return _floor_top_z(config, segment, config.joint.connector.depth) + 1.0
+
+    @classmethod
+    def detent_z(cls, config: CanDispenserConfig, seam_floor_z: float) -> float:
+        """Z of the snap detent (bump and dimple) at a seam, mm: mid height
+        of the original closed-socket tab ``tab_height`` (unchanged datum)."""
+        return config.bottom_z + cls.tab_height(config, seam_floor_z) / 2.0
 
     @staticmethod
     def _rail_prism(
@@ -1776,17 +1823,23 @@ class SegmentJointFeature(DispenserFeature):
         connector: ConnectorConfig,
         length: float,
         height: float,
+        detent_height: "float | None" = None,
     ) -> cq.Workplane:
         # The +X (back) seam face is at the segment's local back, x = length.
+        # ``height`` is the prism height; ``detent_height`` (the original
+        # closed-socket tab height) decides and places the detent, so the bump
+        # never drifts with the flush prism.
+        if detent_height is None:
+            detent_height = height
         tab = cls._rail_prism(connector, True, length, config.bottom_z, height)
-        if not cls._detent_fits(config, height):
+        if not cls._detent_fits(config, detent_height):
             return tab
         # Snap detent bump standing ``detent_depth`` proud of the tab tip (the
         # +X reach end), at mid tab height. A frustum dome welds cleanly (its
         # base ring sits flush, unlike a tangent spherical cap).
         tip_x = length + connector.depth
         bump = cls._detent_dome(config).translate(
-            (tip_x, 0.0, config.bottom_z + height / 2.0)
+            (tip_x, 0.0, config.bottom_z + detent_height / 2.0)
         )
         return tab.union(bump)
 
@@ -1809,28 +1862,122 @@ class SegmentJointFeature(DispenserFeature):
         cls,
         config: CanDispenserConfig,
         connector: ConnectorConfig,
-        height: float,
+        slot_top: float,
+        detent_height: float,
     ) -> cq.Workplane:
         # The -X (front) seam face is at the segment's local front, x = 0. The
-        # socket is over-cut 1 mm below bottom_z so it opens cleanly through
-        # the bottom face (the drop-in entry), and is ``clearance`` taller than
-        # the tab so the tab seats without bottoming out.
+        # slot is over-cut 1 mm below bottom_z so it opens cleanly through
+        # the bottom face (the drop-in entry) and runs up to ``slot_top``
+        # (open into the lane: a through-slot the top tab can pass).
         over = 1.0
-        socket = cls._rail_prism(
-            connector,
-            False,
-            0.0,
-            config.bottom_z - over,
-            height + config.clearance + over,
-        )
-        if not cls._detent_fits(config, height):
+        z0 = config.bottom_z - over
+        socket = cls._rail_prism(connector, False, 0.0, z0, slot_top - z0)
+        if not cls._detent_fits(config, detent_height):
             return socket
         # Matching dimple at the socket's inner end (x = depth), pointing +X
         # deeper into the body, at the same mid tab height as the bump.
         dimple = cls._detent_dome(config).translate(
-            (connector.depth, 0.0, config.bottom_z + height / 2.0)
+            (connector.depth, 0.0, config.bottom_z + detent_height / 2.0)
         )
         return socket.union(dimple)
+
+
+class TopJointFeature(DispenserFeature):
+    """The second (top) drop-in dovetail at each seam of a split shelf.
+
+    The roof is only ``top_rail`` thick, so each seam face first gets a pad
+    (:func:`config.pad_polygons`) hanging ``top_pad`` under the roof, ``cap``
+    long at the seam, with a 45 deg chamfer on its interior side so it prints
+    standing on end. The shelf height already includes ``top_pad_extra``, so
+    the pad never enters the lane envelope.
+
+    * ``male_pos``: a vertical dovetail tab (same profile, same male shrink as
+      the floor joint) from the pad bottom, ``top_tab_height`` tall, its tip
+      truncated ``clearance`` short of the socket end.
+    * ``female_neg``: the nominal socket cut from 1 mm under the pad bottom up
+      to the roof underside (full roof kept over it).
+
+    Same Z slide as the floor joint, so both lock in ONE drop-in motion; no
+    detent (the floor detent already holds Z).
+    """
+
+    def apply(
+        self,
+        model: cq.Workplane,
+        config: CanDispenserConfig,
+        segment: SegmentSpec,
+    ) -> cq.Workplane:
+        if not segment.male_pos and not segment.female_neg:
+            return model
+        male_pad, female_pad = pad_polygons(config, segment.index)
+        width = config.lane_width + config.wall  # wall/2 into each side wall
+        connector = config.joint.connector
+        ct = channel_top_z(config)
+        z_pb = ct - config.top_pad
+        if segment.male_pos and male_pad is not None:
+            model = model.union(_xz_prism(male_pad, width))
+            model = model.union(
+                self._male_top_tab(config, connector, segment.length, z_pb)
+            )
+        if segment.female_neg and female_pad is not None:
+            model = model.union(_xz_prism(female_pad, width))
+            over = 1.0
+            socket = SegmentJointFeature._rail_prism(
+                connector, False, 0.0, z_pb - over, ct - (z_pb - over)
+            )
+            model = model.cut(socket)
+        return model
+
+    @staticmethod
+    def _male_top_tab(
+        config: CanDispenserConfig,
+        connector: ConnectorConfig,
+        x_face: float,
+        z0: float,
+    ) -> cq.Workplane:
+        """The male dovetail prism at ``x_face`` with its reach truncated to
+        ``depth - clearance`` (same flanks, tip clearance for the slide)."""
+        pts = dovetail_profile(connector, True)
+        (_u0, _v0), (hm, _), (hi, depth), _ = pts
+        reach = depth - config.clearance
+        ht = hm + (hi - hm) * reach / depth
+        world = [
+            (x_face, -hm),
+            (x_face, hm),
+            (x_face + reach, ht),
+            (x_face + reach, -ht),
+        ]
+        return (
+            cq.Workplane("XY")
+            .polyline(world)
+            .close()
+            .extrude(config.top_tab_height)
+            .translate((0.0, 0.0, z0))
+        )
+
+
+class FingerCutoutFeature(DispenserFeature):
+    """Finger windows through BOTH side walls at the lead can (front piece or
+    single piece only), so the lead can can be pinched from both sides.
+
+    The window is the double-pointed "lemon" of
+    :func:`config.finger_window_polygon` (45 deg apexes on both X ends, round
+    top and bottom), self-supporting whichever X end the piece stands on.
+    The config guards keep a ``pattern_wall`` border to the lip, floor, roof,
+    seam and pads, so the full-width tool only removes side-wall material
+    (the lane is void there). Self-skips when ``finger_cutout`` is off.
+    """
+
+    def apply(
+        self,
+        model: cq.Workplane,
+        config: CanDispenserConfig,
+        segment: SegmentSpec,
+    ) -> cq.Workplane:
+        if not config.finger_cutout or not segment.is_front:
+            return model
+        tool = _xz_prism(finger_window_polygon(config), config.outer_width + 2.0)
+        return model.cut(tool)
 
 
 class StackInterfaceFeature(DispenserFeature):
@@ -1868,10 +2015,17 @@ class StackInterfaceFeature(DispenserFeature):
         top_z = config.bottom_z + config.shelf_height
         bottom_z = config.bottom_z
         # Registration lip proud of the top face (helps the recess above seat).
-        lip = (
-            cq.Workplane("XY")
-            .box(lug_x, lug_y, config.stack_lip, centered=(False, True, False))
-            .translate((x0, 0.0, top_z))
+        # Both X ends are 45 deg chamfers so neither end is a ledge when the
+        # piece prints standing on end (the Y sides stay vertical).
+        h = config.stack_lip
+        lip = _xz_prism(
+            [
+                (x0, top_z),
+                (x0 + lug_x, top_z),
+                (x0 + lug_x - h, top_z + h),
+                (x0 + h, top_z + h),
+            ],
+            lug_y,
         )
         model = model.union(lip)
         # The Gridfinity foot (front segment, when on) owns the bottom face and
@@ -1884,16 +2038,20 @@ class StackInterfaceFeature(DispenserFeature):
         # bottom face. The floor slab is raised by the same depth
         # (``floor_slab``), so a full ``wall`` of floor stays over the recess.
         # Over-cut 1 mm below bottom_z so the recess opens cleanly.
+        # Its X ends are 45 deg chamfers parallel to the lip's, one clearance
+        # off horizontally at every height (self-centering, interference-free).
         over = 1.0
-        recess = (
-            cq.Workplane("XY")
-            .box(
-                lug_x + 2 * config.clearance,
-                lug_y + 2 * config.clearance,
-                config.stack_recess + over,
-                centered=(False, True, False),
-            )
-            .translate((x0 - config.clearance, 0.0, bottom_z - over))
+        c = config.clearance
+        d = config.stack_recess
+        x_lo, x_hi = x0 - c, x0 + lug_x + c
+        recess = _xz_prism(
+            [
+                (x_lo - over, bottom_z - over),
+                (x_hi + over, bottom_z - over),
+                (x_hi - d, bottom_z + d),
+                (x_lo + d, bottom_z + d),
+            ],
+            lug_y + 2 * c,
         )
         return model.cut(recess)
 
@@ -1969,7 +2127,9 @@ class CanDispenser:
             FrontLipFeature(),
             BackStopFeature(),
             SidePatternFeature(),
+            FingerCutoutFeature(),
             SegmentJointFeature(),
+            TopJointFeature(),
             StackInterfaceFeature(),
             GridfinityBaseFeature(),
         ]
