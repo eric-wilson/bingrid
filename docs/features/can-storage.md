@@ -71,12 +71,15 @@ X-frame (the shipped versions build/validate the Z-frame fields). The shipped
 `can_default_name`/`can_segment_name`, `dovetail_profile`, and the
 `ConnectorConfig` vocabulary are reused unchanged.
 
-## Use-orientation coordinate frame (the crux — locked)
+## Use-orientation coordinate frame (the build frame — locked)
 
 The single most important fix: **we model the box in the exact pose it sits on
-the shelf** (lying horizontal), and that pose is also the **print pose**. The
-coordinate frame equals the real-world frame — no "model it standing up, lay it
-down in the slicer later". Everything below is stated in this one frame:
+the shelf** (lying horizontal). That use frame is the **build frame**: every
+feature, guard and test below is stated in it. The **print pose** is chosen
+separately by `--print-orientation` (default `on-end`): the exporter rotates
+each finished piece only at export so it stands on the right end (see
+"Print orientation (`--print-orientation`)"). `flat` keeps the use pose as the
+print pose (floor down). Everything below is stated in this one frame:
 
 | axis | meaning | runs | drives |
 |---|---|---|---|
@@ -89,8 +92,12 @@ used: the **sloped solid floor prints as the bottom layers** — flat-ish on the
 bed, strong, no supports; the **front lip, back stop, and patterned side walls
 rise as ordinary vertical walls** — no overhangs. Printing it *standing up* (the
 old mistake) would turn the slope and the side cutouts into unsupported
-overhangs. So the design pins the use-orientation pose as the print pose and
-sizes every box dimension against the bed in that pose.
+overhangs. So the design pins the use-orientation pose as the BUILD frame and
+sizes every box dimension against the bed in that pose. (The user's 1/4-scale
+test prints then showed that standing a piece on end prints even better: it
+removes the roof bridge, ~130 mm on full-size chunky, that floor-down printing
+leaves. That is why `--print-orientation on-end` is the default; the
+geometry is still built here, in the use frame.)
 
 A segment's outer box is `seg_length (X) × outer_width (Y) × outer_height (Z)`.
 Because the floor is a ramp, the **true Z extent** of a segment's solid is
@@ -148,7 +155,8 @@ whole-shelf slope rise** — still comfortably under the bed for soda-class cans
   scope, so the slope range is the open interval `(0, 30)` (see Validation).
 - **Multi-lane / multi-column** dispensers (one lane in v1).
 - **Cavity-from-mesh** (deriving the lane from a supplied can STL).
-- **Curved / variable-slope floors**, labels, dividers, finger scoops.
+- **Curved / variable-slope floors**, labels, dividers. (Finger access is now
+  in scope: see "Finger cutouts".)
 - **Mixed can sizes in one dispenser** (one can spec per build).
 
 ## Geometry elements (all in use-orientation)
@@ -696,8 +704,10 @@ Feature classes and responsibilities (all in use-orientation):
    `bottom_z` and `tab_height = seam_floor − wall − clearance` tall, with a
    detent bump on its tip. On `female_neg` (the `−X`/front face) it cuts the
    matching **socket** into the slab at `x ∈ [0, depth]`, open through the
-   bottom face and stopping `wall` under the floor top, with a detent dimple at
-   its inner end. Assembly: lower the back segment straight down onto the front
+   bottom face, with a detent dimple at its inner end. **Since can-grip** the
+   socket is a THROUGH-slot (open into the lane) and the male tab is FLUSH
+   (`seam_floor − clearance` tall) so the back piece can drop past the top
+   dovetail tab; the detent keeps its original datum (see "Top dovetail"). Assembly: lower the back segment straight down onto the front
    segment's tab — the flare locks the seam along X and the detent clicks home.
    Reuses the shared `dovetail_profile(connector, male)` helper and the
    `ConnectorConfig` vocabulary, mapping `(u, v)` onto `(Y, X)` with `v` pointing
@@ -720,7 +730,9 @@ Feature classes and responsibilities (all in use-orientation):
    `max(INSET, connector.depth + detent_depth + clearance)` instead of `INSET`,
    clear of the front neighbour's male tab (which crosses the seam from
    z = 0), so a stacked split shelf seats at every seam instead of riding on
-   the tab footprints.
+   the tab footprints. **Since can-grip** both X ends of the lip and of the
+   recess are 45° chamfers (parallel, one clearance apart at every height) so
+   neither is a ledge when the piece prints on end.
    **Self-skips when `stack` is off.**
 8. **`GridfinityBaseFeature`** — optional; on `is_front`/first segment only. The
    segment underside is already flat on `z = 0` (the ramp lives in the floor
@@ -784,7 +796,9 @@ raw-dims flags, so precheck/build_config never inspect raw argv.
 | 11 | `side_pattern` | `--side-pattern` | CHOICE | `hex` | `("hex","slots","solid")` | — | side-wall cutout pattern: honeycomb `hex` (default), vertical `slots`, or `solid` full walls |
 | 11a | `scale` | `--scale` | STR | `"1"` | — | — | working-miniature scale, `0 < S <= 1` (`0.25` or `1/4`); layout stays full-size (see "Scaled prototypes (`--scale`)") |
 | 12 | `stack` | `--no-stack` | BOOL | `True` | `NEGATIVE_OFF` (no `negative_flag`) | — | disable the vertical stacking interface |
+| 12a | `finger_cutout` | `--no-finger-cutout` | BOOL | `True` | `NEGATIVE_OFF` (no `negative_flag`) | — | disable the finger windows in both side walls at the lead can |
 | 13 | `gridfinity_base` | `--gridfinity-base` | BOOL | `False` | `POSITIVE_ON` | — | add a Gridfinity foot base under a flat pad (default: plain sloped floor) |
+| 13a | `print_orientation` | `--print-orientation` | CHOICE | `on-end` | `("on-end","flat")` | — | export pose: `on-end` (front/interior pieces on their front end, back/single piece on its back wall) or `flat` (floor down) |
 | 14 | `output_dir` | `--output-dir` | PATH | `Path(".output")` | — | — | directory for STL/STEP output |
 | 15 | `name` | `--name` | STR | `None` | — | — | base file name (default: derived from config) |
 
@@ -873,13 +887,25 @@ hand-tuned numbers). The first word is the recovered preset name (matching
 literal `custom`:
 
 ```
-Built can dispenser: soda (dia 66.0 x len 115.0 mm)
+Built can dispenser: chunky (dia 78 x len 126 mm)
   total length 406.4 mm, 2 segments @ 203.2 mm each (identical footprint, slope-offset floor)
-  capacity 6 cans overall (~3 per segment, nominal split)
-  slope 2 deg, side pattern hex, joint: dovetail (snap-detent), stack: on, gridfinity base: off
-  wrote .output/can_soda_406mm_seg1of2.stl
+  capacity 5 cans overall (~3 per segment, nominal split)
+  slope 2 deg, side pattern hex, joint: dovetail (snap-detent) + top dovetail, stack: on, gridfinity base: off
+  finger cutouts: on (front piece, both side walls, 39 x 55.2 mm window)
+  top dovetail: 6 mm pad under the roof at each seam (no detent)
+  print orientation: on-end (rotated at export; built in use frame)
+    seg1of2: stands on its open front end, dovetail tabs up (print bbox 101.4 x 130.8 x 209.2 mm)
+    seg2of2: stands on its back wall (print bbox 101.4 x 130.8 x 203.2 mm)
+  wrote .output/can_chunky_406mm_seg1of2.stl
   …
 ```
+
+The grip / orientation lines come after the slope line (after the "clearances
+kept full-size" line in the scaled summary) and always before the "wrote"
+lines. A `flat` (or Gridfinity-forced-flat) piece adds `note: flat prints need
+support under the top tab, the roof and the finger-window crown` (parts that do
+not apply are dropped). `--side-pattern slots` on end adds `note: slots print as
+~N mm bridges on end; hex (default) prints cleaner`.
 
 The capacity line shows fully resolved numbers (`capacity 6 … ~3 per segment`),
 computed from `config.capacity` and `config.cans_in_segment(0)` — no angle-bracket
@@ -903,14 +929,17 @@ this rework).
 
 ## Exporter — `src/bingrid/exporter.py`
 
-No new work: `can_default_name` (`can_<type-or-custom>_<len>mm[_tags]`,
-e.g. `can_soda_406mm`; tags `_nostack` / `_gf`) and
+`can_default_name` (`can_<type-or-custom>_<len>mm[_tags]`, e.g.
+`can_soda_406mm`; tags `_scale<S>` / `_nostack` / `_nofinger` / `_gf` /
+`_flat`, in that order) and
 `can_segment_name` (`<base>_seg<index+1>of<count>` → `_segNofM`) already exist
 and are reused verbatim. `export` already accepts
 `GridConfig | BinConfig | CanDispenserConfig` and writes STL + STEP from
 `output_dir` + the explicit `name`. (A new tag could be added to
 `can_default_name` to reflect `--side-pattern` / `--slope-deg`, but the base-name
-shape is unchanged; v1 keeps the existing tags.)
+shape is unchanged; v1 keeps the existing tags.) `can_print_orient(model, pose)`
+(right after `can_segment_name`) rotates a use-frame piece into its print pose
+before `export`, so STL and STEP both come out posed.
 
 ## Samples — `run-sample-cans.sh`
 
@@ -919,7 +948,9 @@ plus illustrative `--count`, `--type chunky`, and `--gridfinity-base` lines;
 it is kept. A follow-up edit may add a `--side-pattern slots` and a
 `--slope-deg` example to show the new controls, but the required 16in/22in lines
 stand. An `OUT_SCALE` block writes the three `--scale 0.25` prototypes (16in
-soda, 22in soda, 16in chunky) to `.output/can-scale-samples/`.
+soda, 22in soda, 16in chunky) to `.output/can-scale-samples/`. An `OUT_GRIP`
+block writes the on-end grip samples (16in chunky at 1/4 scale and full size,
+200 mm soda single piece) with default names to `.output/can-grip-samples/`.
 
 ## Scaled prototypes (`--scale`)
 
@@ -1036,6 +1067,141 @@ scaling, because that would also scale the clearances. Tests:
 no minimums. Known full-size quirk left as is (changing it would change `S = 1`
 geometry): the full-size hex lattice's diagonal rib is about 0.01 mm; scaled
 builds solve their hex web from the measured rib instead.
+
+## Grip, top dovetail and print orientation (can-grip)
+
+Added after the user's 1/4-scale 16in chunky test prints, which came out clean
+standing on end. Three features, plus fixes from an on-end overhang audit. The
+geometry is still built in the use frame; only the export is rotated.
+
+### Top dovetail (split shelves only)
+
+A second dovetail joins every seam at the **top**, in addition to the floor
+dovetail, for a sturdier seam.
+
+- **Pad.** The roof is only `top_rail` thick, so each seam face gets a pad
+  hanging `top_pad` under the roof (`TOP_PAD_THICKNESS = 6 mm`; under
+  `--scale` clamped to `MIN_TOP_TAB + clearance` = 2.4 mm at normal fit,
+  reported as `top pad 1.5 -> 2.4 mm`). The pad is `cap` long at the seam and its
+  interior-facing side is an exact **45° chamfer** buried half a roof into the
+  roof (`config.pad_polygons`), so it is self-supporting whichever end the
+  piece stands on. It spans the lane plus `wall/2` into each side wall.
+- **Lane never pinched.** The tightest point is the last seam's female pad
+  corner (local `x = cap`), where the headroom over `lane_bore` is
+  `slope_rise_x − cap·tan`. `top_pad_extra = max(0, top_pad + cap·tan −
+  slope_rise_x)` is added to `shelf_height` on split shelves: 0 at full size
+  for 16in / 22in soda and chunky, 0.72 mm on a 16in 1/4-scale prototype (0.87
+  on 22in), which the summary reports as `shelf raised 0.72 mm to keep the lane
+  clear`. Lane clearance is therefore ≥ `lane_bore` everywhere by construction.
+- **Joint.** Same vertical (Z) slide as the floor joint, same assignment (male
+  on the front-side piece's back seam), same flank clearance
+  (`connector.clearance` = the `--fit` value, never scaled), so both joints lock
+  in **one** drop-in motion. The male tab is the shrunk dovetail prism from the
+  pad bottom, `top_pad − clearance` tall, its reach truncated to `depth −
+  clearance` (tip gap). The female socket is the nominal dovetail cut from 1 mm
+  under the pad bottom to the roof underside (the full roof stays over it; one
+  clearance above the tab). **No top detent**: the floor detent already holds Z,
+  and a second bump would have to scrape through the floor slot.
+- **Why the floor socket became a through-slot.** A top tab sticking out past
+  the seam collides with the back piece's solid floor slab as the back piece is
+  lowered past it, at any X, because the floor spans the lane. So the female
+  floor socket is cut up through the floor into the lane (a through-slot), and
+  the male floor tab is raised to fill it (**flush tab**, `floor_tab_top(seam) =
+  seam floor − clearance`). Cans roll over at most `clearance + depth·tan` ≈ 0.6
+  mm of step with no pit. The snap detent keeps its original datum (mid height
+  of the old closed-socket tab, `SegmentJointFeature.detent_z`), so it clicks
+  exactly as before.
+- **Stacking unaffected.** The pad and the top joint stay under the roof; the
+  stack lip, recess and `front_inset` are unchanged, and two assembled shelves
+  still seat with no gap.
+- **Guards** (split only, exit 2): `top dovetail pad too thin for the joint`
+  (defensive), `top dovetail joint does not fit the lane width`, `top dovetail
+  too shallow for the fit clearance` (defensive; `depth − clearance <
+  MIN_DOVETAIL_FLARE`). Height vs plate is the existing `shelf_height` guard,
+  which includes `top_pad_extra`.
+
+### Finger cutouts
+
+A finger window through **both** side walls at the lead can, so a thumb and
+finger can pinch it from both sides. On by default; `--no-finger-cutout` turns
+it off (tag `_nofinger`). It is cut on the front piece of a split shelf, or on
+the single piece, never on later pieces.
+
+- **Shape: a double-pointed "lemon" (no sag).** A circle of radius `r =
+  FINGER_FRACTION·can_dia` (0.25) keeps its top and bottom 90° arcs; the two 45°
+  tangents from each arc end meet in a 90° apex on the X axis at `xc ± √2·r`.
+  The front piece prints with model +X up and the single piece with model −X
+  up; every boundary of this shape is at most 45° from vertical in BOTH
+  directions, so the same window prints without support or sag on every piece
+  (and in `flat` it is the same solid). A half-circle was rejected (its top is a
+  flat bridge on end), and a one-way gothic arch would need mirrored shapes for
+  the front and single pieces. The lower half is the round "U" the user
+  sketched. Size: `2r` tall × `2√2·r` long (chunky 39 × 55.2 mm, soda 33 × 46.7
+  mm), centered on the nominal lead can (`xc = wall + lane_bore/2`, `zc` = the
+  floor there + `lane_bore/2`). It scales with the can under `--scale` (no clamp
+  needed; the border below is clamped).
+- **Solid border.** At least `pattern_wall` (2 mm; ≥ `MIN_PRINT_WALL` under
+  `--scale`) to the lip, the floor, the roof, the seam and the top pad; the
+  config raises `finger cutout does not fit this can/shelf; use
+  --no-finger-cutout` (or `… collides with the top dovetail pad …`) otherwise.
+  The floor check is measured under the whole window and is defensive (the
+  front-apex check always binds first, e.g. for a tiny 8 mm custom can).
+- **No slivers.** Hex / slot cells are suppressed WHOLE when they come within
+  `pattern_wall` of the window, a top pad, or the single-piece wedge lip
+  (`config.pattern_keepouts` / `side_pattern_cells`), so the narrowest rib next
+  to any of them is ≥ the pattern border. The `--scale` solid fallback counts
+  the filtered cells.
+
+### Print orientation (`--print-orientation`)
+
+`--print-orientation on-end|flat`, default `on-end`. The pieces are built in the
+use frame and rotated about Y only at export, then placed with min Z = 0 and
+centered in XY (from the known model bounds, not an OCC bbox):
+
+| piece | stands on | print up | print bbox (X × Y × Z) |
+|---|---|---|---|
+| front (split) | its open FRONT end; male tabs point up | model +X | (shelf_height + lip) × outer_width × (seg_length + depth + detent) |
+| interior (3+ pieces) | its FEMALE (front) seam end; male tabs point up | model +X | same as front |
+| back (split) | its solid BACK wall | model −X | (shelf_height + lip) × outer_width × seg_length |
+| single piece | its solid BACK wall | model −X | same as back |
+| any, `flat` | floor down (use pose; tag `_flat`) | model +Z | seg_length (+ tabs) × outer_width × (shelf_height + lip) |
+
+16in chunky: 101.4 × 130.8 × 209.2 / 203.2 mm; at 1/4 scale 28.2 × 33.9 ×
+53.2 / 50.8 mm. The on-end height is at most `usable_x + 6` = 242 mm on the
+default plate, inside the P1S's 256 mm Z; the plate has no Z field, so the
+summary prints each piece's bbox instead of adding a guard.
+
+**`--gridfinity-base`** is a floor-down feature (the foot must sit on the bed),
+so the footed front piece is always exported `flat` and the summary says `floor
+down on its Gridfinity foot (forced flat: …)`; the other pieces follow
+`--print-orientation`. (Rejecting the combination would make plain
+`--gridfinity-base` fail under the on-end default.) `--scale < 1` still rejects
+`--gridfinity-base`.
+
+### On-end overhang audit (45° rule)
+
+No downward face may lean more than 45° from vertical above the first layer.
+
+| feature | front / interior (+X up) | back / single (−X up) | result |
+|---|---|---|---|
+| back stop | — | bed face | clean |
+| front lip, split front | bed face; inner face points up | — | clean |
+| front lip, single | — | inner face was a lane-wide ceiling | **fixed: 45° wedge lip** |
+| stack lip ends | −X end was a 2 mm ledge | +X end the same | **fixed: 45° chamfers** |
+| stack recess ends | +X end was a 2.4 mm ledge | −X end the same | **fixed: matching 45° chamfers** |
+| top pads | interior ramp 45° | interior ramp 45° | clean by design |
+| finger window | 45° apexes | 45° apexes | clean by design |
+| floor tab flanks / detent | 21.8° / 26.6° flanks, ~45° dome | — | clean |
+| female slot / socket on interior pieces | inner end is an 18 mm (8 mm at 1/4) ceiling at the bed end | — | bounded bridge, allowed |
+| hex cells | roof edges 30° from horizontal, span = one cell (12 / 3 mm) | same | bounded bridge, allowed |
+| slots | long side becomes a ~50-70 mm bridge | same | reported in the summary (hex is the default) |
+
+**Wedge lip (single piece only).** The lip keeps its height but its inner face
+becomes a 45° wedge buried in the floor, so the single piece prints standing
+on its back wall. Retention height is unchanged; the static escape force drops
+from ≈ 2.3 mg (vertical lip corner) to ≈ 1 mg (45° face), still far above the
+≈ 0.035 mg-per-can queue push on a 2° floor. The wedge is a pattern keepout
+too, so no full-width pattern tool tunnels through it.
 
 ## Test plan (self-contained; no sample files)
 
@@ -1235,11 +1401,11 @@ or committed.
 
 ## Decisions (locked for v1)
 
-1. **Use-orientation = print orientation.** The box is modelled lying on its side
-   exactly as used (X long/roll, Y lane width, Z up), and that is the print pose:
-   the sloped solid floor prints as bottom layers (strong, no supports) and the
-   lip/back/sides rise as vertical walls (no overhangs). Modelling it standing up
-   (the shipped mistake) is explicitly rejected.
+1. **Use-orientation = BUILD frame; print pose chosen at export.** The box is
+   modelled lying on its side exactly as used (X long/roll, Y lane width, Z up);
+   modelling it standing up (the shipped mistake) is explicitly rejected. The
+   print pose is chosen by `--print-orientation` (default `on-end`, rotated at
+   export only; `flat` = floor down as used). See "Print orientation".
 2. **Load and dispense from the front; no top loader.** Push cans in at the front,
    gravity settles them forward against the lip, grab the lead can off the lip.
    Open patterned sides make cans visible/reachable.
@@ -1317,7 +1483,11 @@ The height guard now checks `shelf_height` (the tallest — and every — segmen
 
 - Flat (0°) non-gravity shelf variant.
 - Multi-lane / multi-column dispensers.
-- Curved or variable slope, dividers, labels, finger scoops.
+- Curved or variable slope, dividers, labels. (Finger scoops shipped as the
+  finger cutouts: see "Finger cutouts".)
+- **Flared front lip** (an outward-angled lip to grab the lead can). Considered
+  with the user and DEFERRED: it would need the print orientation flipped and
+  the male/female dovetail ends swapped. The finger cutouts solve the grip.
 - `--side-pattern` cell/wall as CLI flags (library constants in v1).
 - Non-even packing (full segments + short remainder).
 
