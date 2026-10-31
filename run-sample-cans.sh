@@ -24,7 +24,7 @@
 #   --scale          working-miniature scale 0<S<=1 (0.25 or 1/4); layout
 #                    (piece count) stays full-size (default 1)
 #   --no-stack       disable the vertical stacking interface
-#   --no-finger-cutout disable the finger windows at the lead can
+#   --no-finger-cutout disable the open-front finger notches at the lead can
 #   --gridfinity-base add a Gridfinity foot base (default: plain flat bottom)
 #   --print-orientation on-end (default: each STL stands on the end it should
 #                    print on) or flat (floor down, as used)
@@ -87,7 +87,7 @@ bingrid can --type soda --total-length 22in --scale 0.25 \
 bingrid can --type chunky --total-length 16in --scale 0.25 \
     --output-dir "$OUT_SCALE"
 
-# --- Grip samples: top dovetails, finger cutouts, on-end export ------------
+# --- Grip samples: top dovetails, open-front finger notches, on-end export -
 # Default names (no --name). Every STL is already standing on the end it
 # prints on: the front piece on its open front end (tabs up), the back piece
 # and a single piece on the back wall.

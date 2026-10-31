@@ -210,16 +210,13 @@ def test_hex_ribs_and_border_measured(mini):
         border = min(p.exterior.distance(LinearRing(r.coords))
                      for p in polys for r in p.interiors)
         assert border >= lim, f"pattern border {border:.3f}"
-        # Each hole is one coarsened scaled cell (vertex-on-X hexagon),
-        # except exactly one bigger finger window on the front piece.
+        # Each hole is one coarsened scaled cell (vertex-on-X hexagon); the
+        # front piece's finger notch is open to the front edge, so it is
+        # part of the outline, never a hole.
         sl = insp.slice_at(y, "y")
         cell = cfg.pattern_cell
         circ = cell / math.cos(math.radians(30))
-        big = [ext for ext in sl.hole_extents if max(ext) > circ + 0.5]
-        assert len(big) == (1 if insp is mini["insps"][0] else 0)
         for ext in sl.hole_extents:
-            if max(ext) > circ + 0.5:
-                continue
             assert sorted(ext) == pytest.approx(sorted((cell, circ)), abs=0.1)
 
 

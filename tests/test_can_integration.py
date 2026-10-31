@@ -492,8 +492,11 @@ def test_slope_floor_front_lower_than_back(gridfinity, tmp_path):
 # --- front lip present at the derived height --------------------------------
 
 def test_front_lip_present(gridfinity, tmp_path):
+    # Finger notch off: it opens both side walls through the front edge, so
+    # the X-slices below would no longer close around the lane (the lip
+    # under the notch is covered in test_can_grip_integration).
     cfg = CanDispenserConfig(**SODA, count=4, side_pattern="solid",
-                             stack=False)
+                             stack=False, finger_cutout=False)
     front = _segments(cfg)[0]
     assert front.is_front
     _m, insp = _local(gridfinity, tmp_path, cfg, front, "lip")

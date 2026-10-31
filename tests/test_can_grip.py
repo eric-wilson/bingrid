@@ -1,4 +1,4 @@
-"""Fast tests for the can-grip additions: top dovetail pads, finger windows,
+"""Fast tests for the can-grip additions: top dovetail pads, finger notches,
 the single-piece wedge lip, pattern keepouts and the on-end print pose.
 
 Pure config / CLI string tests plus one tiny CadQuery box for the exporter
@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 
 from bingrid.config import (
-    FINGER_FRACTION,
+    FINGER_FRONT_OVERCUT,
+    FINGER_REACH,
+    FINGER_TOP,
     MIN_PRINT_WALL,
     MIN_TOP_TAB,
     TOP_PAD_THICKNESS,
@@ -24,8 +26,8 @@ from bingrid.config import (
     can_print_pose,
     channel_top_z,
     finger_floor_margin,
-    finger_window,
-    finger_window_polygon,
+    finger_notch,
+    finger_notch_polygon,
     floor_top_z,
     hex_cell_centers,
     pad_polygons,
@@ -230,88 +232,149 @@ def test_top_guards_skip_single_piece():
     assert d.segment_count == 1
 
 
-# --- finger window -----------------------------------------------------------
+# --- finger notch (open to the front edge) ----------------------------------
 
 @pytest.mark.parametrize(
-    "dims,xr,zr",
-    [(CHUNKY, (13.82, 68.98), (25.75, 64.75)),
-     (SODA, (12.07, 58.73), (22.54, 55.54))],
+    "dims,notch",
+    [(CHUNKY, (41.4, 45.25, 60.9, 82.27, 29.8, 72.55)),
+     (SODA, (35.4, 39.04, 51.9, 69.87, 26.2, 62.14))],
 )
-def test_finger_window_numbers(dims, xr, zr):
+def test_finger_notch_numbers(dims, notch):
     d = CanDispenserConfig(**dims, total_length_mm=L16)
-    xc, zc, r = finger_window(d)
-    assert r == pytest.approx(FINGER_FRACTION * d.can_dia)
-    assert xc == pytest.approx(d.front_lip_base_x + d.lane_bore / 2)
-    assert zc == pytest.approx(floor_top_z(d, 0.0, xc) + d.lane_bore / 2)
-    poly = finger_window_polygon(d)
-    xs, zs = [p[0] for p in poly], [p[1] for p in poly]
-    assert (min(xs), max(xs)) == pytest.approx(xr, abs=0.01)
-    assert (min(zs), max(zs)) == pytest.approx(zr, abs=0.01)
+    n = finger_notch(d)
+    assert tuple(n)[:6] == pytest.approx(notch, abs=0.01)
+    assert not n.shortened
+    f0 = floor_top_z(d, 0.0, 0.0)
+    assert n.xc == pytest.approx(d.front_lip_base_x + d.lane_bore / 2)
+    assert n.zc == pytest.approx(floor_top_z(d, 0.0, n.xc) + d.lane_bore / 2)
+    # Lower edge one border over the lip; upper edge FINGER_TOP*dia over the
+    # axis; full height FINGER_REACH*dia past the can centre; 45 deg apex.
+    assert n.z_lo == pytest.approx(f0 + d.front_lip_z + d.pattern_wall)
+    assert n.z_hi == pytest.approx(n.zc + FINGER_TOP * d.can_dia)
+    assert n.x_full == pytest.approx(n.xc + FINGER_REACH * d.can_dia)
+    assert n.x_apex - n.x_full == pytest.approx(n.height / 2)
+    # About 0.5-0.6 dia tall, straddling the lead can's axis.
+    assert 0.5 <= n.height / d.can_dia <= 0.6
+    assert n.z_lo < n.zc < n.z_hi
+    # Reaches past the can centre by the margin: x >= wall + pitch/2 + margin.
+    assert n.x_full >= d.wall + d.lane_bore / 2 + 0.25 * d.can_dia - 1e-9
 
 
-def test_finger_window_quarter_chunky(app_mod):
+def test_finger_notch_quarter_chunky(app_mod):
     cfg = _cfg(app_mod, "--type", "chunky", "--total-length", "16in",
                "--scale", "1/4")
-    poly = finger_window_polygon(cfg)
+    poly = finger_notch_polygon(cfg)
     xs, zs = [p[0] for p in poly], [p[1] for p in poly]
-    assert (min(xs), max(xs)) == pytest.approx((4.06, 17.84), abs=0.01)
-    assert (min(zs), max(zs)) == pytest.approx((7.66, 17.41), abs=0.01)
+    assert (min(xs), max(xs)) == pytest.approx(
+        (-FINGER_FRONT_OVERCUT, 21.18), abs=0.01)
+    assert (min(zs), max(zs)) == pytest.approx((8.65, 19.36), abs=0.01)
 
 
-def test_finger_window_self_supporting_both_ends():
-    # Print-up is model +X (front piece) or -X (single piece): every
-    # boundary edge must be at most 45 deg from that axis, i.e. |dx| >= |dz|.
-    d = CanDispenserConfig(**CHUNKY, total_length_mm=L16)
-    poly = finger_window_polygon(d)
+@pytest.mark.parametrize("dims", [SODA, CHUNKY])
+def test_finger_notch_open_front_and_45_apex(dims):
+    # Open to the front edge (starts in front of x = 0), convex CCW
+    # pentagon; every closed edge is horizontal (vertical when printed on
+    # end) or exactly 45 deg; the back end is ONE 90 deg apex (no flat end,
+    # no half circle).
+    d = CanDispenserConfig(**dims, total_length_mm=L16)
+    n = finger_notch(d)
+    poly = finger_notch_polygon(d)
     assert signed_area(poly) > 0
-    n = len(poly)
-    for j in range(n):
-        (x0, z0), (x1, z1) = poly[j], poly[(j + 1) % n]
-        assert abs(x1 - x0) >= abs(z1 - z0) - 1e-9, (poly[j], poly[(j + 1) % n])
-    # Two 90 deg apexes on the X axis (a pointed end both ways).
-    xc, zc, r = finger_window(d)
-    assert (xc + math.sqrt(2) * r, zc) in poly
-    assert (xc - math.sqrt(2) * r, zc) in poly
-    # Area = (pi/2 + 2) r^2.
-    assert signed_area(poly) == pytest.approx((math.pi / 2 + 2) * r * r,
-                                              rel=2e-3)
+    assert len(poly) == 5
+    assert min(x for x, _z in poly) == -FINGER_FRONT_OVERCUT < 0
+    assert poly[2] == pytest.approx((n.x_apex, n.z_mid))
+    assert max(x for x, _z in poly) == pytest.approx(n.x_apex)
+    for j in range(5):
+        (x0, z0), (x1, z1) = poly[j], poly[(j + 1) % 5]
+        if x0 == x1 == -FINGER_FRONT_OVERCUT:
+            continue  # the open front (outside the part)
+        dx, dz = abs(x1 - x0), abs(z1 - z0)
+        assert dz == 0 or dx == pytest.approx(dz), (poly[j], poly[(j + 1) % 5])
+    # Area = rectangle + apex triangle (h^2 / 4).
+    h = n.height
+    assert signed_area(poly) == pytest.approx(
+        (n.x_full + FINGER_FRONT_OVERCUT) * h + h * h / 4)
 
 
 @pytest.mark.parametrize("dims", [SODA, CHUNKY])
 @pytest.mark.parametrize("length", [200.0, L16, L22])
-def test_finger_floor_margin_positive_for_presets(dims, length):
+def test_finger_notch_clears_floor_lip_and_roof(dims, length):
     d = CanDispenserConfig(**dims, total_length_mm=length)
-    assert finger_floor_margin(d, finger_window_polygon(d)) > 0
+    n = finger_notch(d)
+    poly = finger_notch_polygon(d)
+    b = d.pattern_wall
+    assert finger_floor_margin(d, poly) > 0
+    lip = (wedge_polygon(d) if d.segment_count == 1 else
+           [(0.0, floor_top_z(d, 0, 0)),
+            (d.front_lip_base_x, floor_top_z(d, 0, 0)),
+            (d.front_lip_base_x, floor_top_z(d, 0, 0) + d.front_lip_z),
+            (0.0, floor_top_z(d, 0, 0) + d.front_lip_z)])
+    assert _polygon_gap(poly, lip) >= b - 1e-9
+    # Top rail stays tied to the side wall above the notch.
+    assert channel_top_z(d) - n.z_hi >= max(b, MIN_PRINT_WALL)
+    assert n.x_apex <= d.seg_length - b
 
 
-def test_finger_floor_margin_negative_for_lemon_on_floor():
-    # The floor guard is defensive (the front-apex guard always binds first);
-    # its predicate is still exercised with a synthetic window on the floor.
+def test_finger_floor_margin_negative_for_notch_on_floor():
+    # The floor guard is defensive (the lower edge sits a border over the
+    # lip); its predicate is still exercised with a synthetic sunk notch.
     d = CanDispenserConfig(**SODA, total_length_mm=L16)
-    poly = finger_window_polygon(d)
+    poly = finger_notch_polygon(d)
     zmin = min(z for _x, z in poly)
     drop = zmin - floor_top_z(d, 0.0, 30.0)
     sunk = [(x, z - drop) for x, z in poly]
     assert finger_floor_margin(d, sunk) < 0
 
 
-def test_finger_guard_tiny_custom_can_exits_2(app_mod, tmp_path, capsys):
-    rc = app_mod.main(["can", "--type", "custom", "--can-dia", "8",
+@pytest.mark.parametrize("dia", ["8", "12"])
+def test_finger_guard_tiny_custom_can_exits_2(app_mod, tmp_path, capsys, dia):
+    # A small can: the lip + border leave no notch below the can's axis.
+    rc = app_mod.main(["can", "--type", "custom", "--can-dia", dia,
                        "--can-length", "60", "--total-length", "200",
                        "--no-input", "--output-dir", str(tmp_path)])
     assert rc == 2
     assert f"error: {F_MSG}" in capsys.readouterr().out
     # ... and --no-finger-cutout is the way out.
-    cfg = _cfg(app_mod, "--type", "custom", "--can-dia", "8", "--can-length",
+    cfg = _cfg(app_mod, "--type", "custom", "--can-dia", dia, "--can-length",
                "60", "--total-length", "200", "--no-finger-cutout")
     assert cfg.finger_cutout is False
 
 
+def test_finger_guard_axis_predicate():
+    # The trigger: the lower edge (lip + border) is not below the can axis.
+    d = CanDispenserConfig(can_dia=12.0, can_length=60.0,
+                           total_length_mm=200.0, finger_cutout=False)
+    n = finger_notch(d)
+    assert n.z_lo > n.zc
+    d = CanDispenserConfig(can_dia=16.0, can_length=60.0,
+                           total_length_mm=200.0)
+    n = finger_notch(d)
+    assert n.z_lo < n.zc
+
+
+def test_finger_notch_shortened_on_a_short_shelf(app_mod):
+    # A one-can shelf: the reach is cut back so the apex keeps a border to
+    # the back end, still full height past the can centre; reported.
+    joint = CanJointConfig(connector=ConnectorConfig(
+        enabled=True, width=14.0, depth=1.5, flare=0.2, clearance=0.20),
+        cap=2.0)
+    d = CanDispenserConfig(**SODA, count=1, joint=joint)
+    n = finger_notch(d)
+    assert n.shortened
+    assert n.x_apex == pytest.approx(d.seg_length - d.pattern_wall)
+    assert n.x_apex - n.x_full == pytest.approx(n.height / 2)
+    assert n.x_full > n.xc
+    line = [ln for ln in _can().summary(d, []).splitlines()
+            if "finger cutouts" in ln][0]
+    assert line.endswith("notch open to the front edge, shortened to fit "
+                         "the shelf)")
+
+
 @pytest.mark.parametrize("dims", [SODA, CHUNKY])
-def test_finger_window_clear_of_male_pad(dims):
+def test_finger_notch_clear_of_male_pad(dims):
     d = CanDispenserConfig(**dims, total_length_mm=L16)
     male, _ = pad_polygons(d, 0)
-    assert _polygon_gap(finger_window_polygon(d), male) >= d.pattern_wall
+    assert _polygon_gap(finger_notch_polygon(d), male) >= d.pattern_wall
 
 
 # --- wedge lip ---------------------------------------------------------------
@@ -352,7 +415,7 @@ def test_keepouts_ccw_and_cells_keep_border(kw, pattern):
             for k in keep:
                 assert _polygon_gap(poly, k) >= d.pattern_wall
         # Filtering only ever removes cells (a hex lattice may already clear
-        # a pad), and the finger window takes cells on the front piece.
+        # a pad), and the finger notch takes cells on the front piece.
         x0, x1, z1, fa = side_pattern_field(d, d.seg_length,
                                             i * d.slope_rise_x)
         raw = (slot_cell_spans if pattern == "slots" else hex_cell_centers)(
@@ -487,8 +550,8 @@ def test_summary_on_end_split(app_mod):
                      paths=[Path("a.stl")])
     assert "joint: dovetail (snap-detent) + top dovetail" in lines[3]
     assert lines[4:] == [
-        "  finger cutouts: on (front piece, both side walls, 39 x 55.2 mm "
-        "window)",
+        "  finger cutouts: on (front piece, both side walls, 42.7 x 82.3 mm "
+        "notch open to the front edge)",
         "  top dovetail: 6 mm pad under the roof at each seam (no detent)",
         "  print orientation: on-end (rotated at export; built in use frame)",
         "    seg1of2: stands on its open front end, dovetail tabs up (print "
@@ -528,7 +591,7 @@ def test_summary_gridfinity_forced_flat(app_mod):
     assert any(ln.startswith("    seg2of2: stands on its back wall")
                for ln in lines)
     assert ("  note: flat prints need support under the top tab, the roof "
-            "and the finger-window crown") in lines
+            "and the finger-notch ceiling") in lines
 
 
 def test_summary_slots_note(app_mod):

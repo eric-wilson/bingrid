@@ -1676,24 +1676,30 @@ class CanDispenserConfig:
             return
         msg = "finger cutout does not fit this can/shelf; use --no-finger-cutout"
         b = self.pattern_wall
-        lemon = finger_window_polygon(self)
-        xc, zc, r = finger_window(self)
-        x_front = xc - math.sqrt(2.0) * r
-        x_back = xc + math.sqrt(2.0) * r
-        if x_front < self.front_lip_base_x + b - 1e-9:
+        notch = finger_notch(self)
+        poly = finger_notch_polygon(self)
+        # The lower edge (one border over the lip) must sit below the lead
+        # can's axis, or fingers cannot pinch the can ends (binds first on a
+        # tiny can, where the lip + border eat the band).
+        if notch.z_lo > notch.zc - 1e-9:
             raise ValueError(msg)
-        # (defensive: the front-apex check above always binds first)
-        if finger_floor_margin(self, lemon) < -1e-9:
+        # Full height must reach past the lead can's centre (a very short
+        # shelf shortens the reach to keep a border to the segment end).
+        if notch.x_full < notch.xc + 1e-9:
             raise ValueError(msg)
-        if zc + r > channel_top_z(self) - b + 1e-9:
+        # The upper edge leaves a full border of side wall under the roof, so
+        # the top rail stays tied to the side wall above the notch.
+        if notch.z_hi > channel_top_z(self) - b + 1e-9:
             raise ValueError(msg)
-        if x_back > self.seg_length - b + 1e-9:
+        # (defensive: the lower edge sits a border over the lip, which is
+        # on the floor, so these two hold by construction)
+        if finger_floor_margin(self, poly) < -1e-9:
             raise ValueError(msg)
-        if _polygon_gap(lemon, front_lip_polygon(self)) < b - 1e-9:
+        if _polygon_gap(poly, front_lip_polygon(self)) < b - 1e-9:
             raise ValueError(msg)
         if self.segment_count > 1:
             male, _female = pad_polygons(self, 0)
-            if _polygon_gap(lemon, male) < b - 1e-9:
+            if _polygon_gap(poly, male) < b - 1e-9:
                 raise ValueError(
                     "finger cutout collides with the top dovetail pad; use "
                     "--no-finger-cutout"
@@ -1996,9 +2002,16 @@ MIN_DETENT_DEPTH = 0.4
 TOP_PAD_THICKNESS = 6.0
 MIN_TOP_TAB = 2.0
 
-# Finger window radius as a fraction of the can diameter (the window is a
-# double-pointed "lemon" 2r tall x 2*sqrt(2)*r long). See "Finger cutouts".
-FINGER_FRACTION = 0.25
+# Finger notch (open to the front edge of both side walls), as fractions of
+# the can diameter. See can-storage.md "Finger cutouts".
+#   FINGER_REACH  full-height notch runs this far past the lead can's centre
+#                 (finger margin) before the 45 deg apex; shortened to keep a
+#                 border to the segment's back end on a very short shelf
+#   FINGER_TOP    upper edge this far above the lead can's axis
+FINGER_REACH = 0.25
+FINGER_TOP = 0.35
+# The notch tool starts this far in front of x = 0 so it opens the front edge.
+FINGER_FRONT_OVERCUT = 1.0
 
 _SCALE_DECIMAL_RE = re.compile(r"^\d*\.?\d+$")
 _SCALE_FRACTION_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)$")
@@ -2214,7 +2227,7 @@ def hex_web_for(cell: float, start: float = MIN_PRINT_WALL,
 def side_pattern_cell_count(cfg: CanDispenserConfig, index: int) -> int:
     """Cells the side pattern actually cuts on segment ``index`` (0 when the
     field is empty or the pattern is solid), using the geometry's own
-    placement helpers -- AFTER the keepout filter (finger window, top pads,
+    placement helpers -- AFTER the keepout filter (finger notch, top pads,
     single-piece wedge lip), so it counts exactly what is cut."""
     return len(side_pattern_cells(cfg, index))
 
@@ -2225,8 +2238,6 @@ def side_pattern_cell_count(cfg: CanDispenserConfig, index: int) -> int:
 # so _inside_convex / _convex_distance work on them; the geometry extrudes the
 # SAME vertex lists, so guards, keepouts and cuts match exactly.
 # ---------------------------------------------------------------------------
-
-_ARC_SAMPLES = 64
 
 
 def channel_top_z(cfg: CanDispenserConfig) -> float:
@@ -2266,41 +2277,82 @@ def _polygon_gap(pa, pb) -> float:
     return _convex_distance(pa, pb)
 
 
-def finger_window(cfg: CanDispenserConfig) -> "tuple[float, float, float]":
-    """``(xc, zc, r)`` of the finger window's circle on the front piece: the
-    nominal lead-can center (one lane radius behind the lip, one lane radius
-    over the floor) and ``r = FINGER_FRACTION * can_dia``."""
+class FingerNotch(NamedTuple):
+    """Front-piece finger notch dims, mm, in the segment's local (x, z).
+
+    ``xc`` / ``zc`` is the nominal lead-can centre (one lane radius behind
+    the lip, one lane radius over the floor). The notch is open from the
+    front edge (x = 0) to ``x_full`` at full height ``z_lo .. z_hi``, then
+    closes in a 90 deg apex at ``(x_apex, z_mid)``. ``shortened`` is set
+    when the reach was cut back to keep a border to the segment end."""
+
+    xc: float
+    zc: float
+    x_full: float
+    x_apex: float
+    z_lo: float
+    z_hi: float
+    shortened: bool = False
+
+    @property
+    def z_mid(self) -> float:
+        return (self.z_lo + self.z_hi) / 2.0
+
+    @property
+    def height(self) -> float:
+        return self.z_hi - self.z_lo
+
+
+def finger_notch(cfg: CanDispenserConfig) -> FingerNotch:
+    """The finger notch on the front piece (see :class:`FingerNotch`).
+
+    Lower edge: one ``pattern_wall`` border over the front-lip top (so the
+    lip, the single-piece wedge and the floor stay whole). Upper edge:
+    ``FINGER_TOP * can_dia`` above the lead can's axis. Full height runs
+    ``FINGER_REACH * can_dia`` past the can's centre, so fingers pinching the
+    can ends have room behind it; the back end is a 45 deg apex. On a very
+    short shelf the reach is cut back so the apex keeps a ``pattern_wall``
+    border to the segment end (the guard still needs full height past the
+    can's centre)."""
     r_lane = cfg.lane_bore / 2.0
     xc = cfg.front_lip_base_x + r_lane
     zc = floor_top_z(cfg, 0.0, xc) + r_lane
-    return xc, zc, FINGER_FRACTION * cfg.can_dia
+    z_lo = floor_top_z(cfg, 0.0, 0.0) + cfg.front_lip_z + cfg.pattern_wall
+    z_hi = zc + FINGER_TOP * cfg.can_dia
+    half = (z_hi - z_lo) / 2.0
+    x_apex = xc + FINGER_REACH * cfg.can_dia + half
+    x_max = cfg.seg_length - cfg.pattern_wall
+    shortened = x_apex > x_max + 1e-9
+    if shortened:
+        x_apex = x_max
+    return FingerNotch(xc, zc, x_apex - half, x_apex, z_lo, z_hi, shortened)
 
 
-def finger_window_polygon(cfg: CanDispenserConfig) -> "list[tuple[float, float]]":
-    """The double-pointed "lemon" finger window, CCW (x, z).
+def finger_notch_polygon(cfg: CanDispenserConfig) -> "list[tuple[float, float]]":
+    """The open-front finger notch, CCW convex (x, z) pentagon.
 
-    A circle of radius r keeps its top arc (45..135 deg) and bottom arc
-    (225..315 deg); the two 45 deg tangents from each arc end meet in a 90 deg
-    apex on the X axis at ``xc +/- sqrt(2) r``. Every boundary is at most 45
-    deg from vertical whether +X or -X points up, so it prints without sag
-    standing on either end (and the lower half is the round "U")."""
-    xc, zc, r = finger_window(cfg)
-    k = math.sqrt(2.0) * r
-    pts = [(xc + k, zc)]
-    for i in range(_ARC_SAMPLES + 1):
-        a = math.radians(45.0 + 90.0 * i / _ARC_SAMPLES)
-        pts.append((xc + r * math.cos(a), zc + r * math.sin(a)))
-    pts.append((xc - k, zc))
-    for i in range(_ARC_SAMPLES + 1):
-        a = math.radians(225.0 + 90.0 * i / _ARC_SAMPLES)
-        pts.append((xc + r * math.cos(a), zc + r * math.sin(a)))
-    return pts
+    Starts ``FINGER_FRONT_OVERCUT`` in front of x = 0 (open to the front
+    edge: no wall between the fingers and the front of the shelf), runs at
+    full height to ``x_full`` and closes in two 45 deg flanks meeting at the
+    apex. Standing on the open front end (+X up) the apex is the hole's
+    roof, every flank 45 deg from vertical (no sag); standing on the back
+    wall (-X up) the apex is the hole's floor and the open end is at the
+    top. The horizontal upper/lower edges are vertical in both."""
+    n = finger_notch(cfg)
+    x0 = -FINGER_FRONT_OVERCUT
+    return [
+        (x0, n.z_lo),
+        (n.x_full, n.z_lo),
+        (n.x_apex, n.z_mid),
+        (n.x_full, n.z_hi),
+        (x0, n.z_hi),
+    ]
 
 
 def finger_floor_margin(cfg: CanDispenserConfig, polygon) -> float:
     """Clearance from the front piece's sloped floor to ``polygon`` beyond
     the required ``pattern_wall`` border, mm (negative -> the guard raises).
-    The floor is linear in x and the window convex, so the vertex minimum is
+    The floor is linear in x and the notch convex, so the vertex minimum is
     the true minimum."""
     return min(z - floor_top_z(cfg, 0.0, x) for x, z in polygon) - cfg.pattern_wall
 
@@ -2362,11 +2414,11 @@ def pad_polygons(cfg: CanDispenserConfig, index: int):
 
 def pattern_keepouts(cfg: CanDispenserConfig, index: int):
     """Convex CCW (x, z) regions the side pattern must keep a full border
-    from on segment ``index``: the finger window (front piece), the
+    from on segment ``index``: the finger notch (front piece), the
     single-piece wedge lip, and the top dovetail pads."""
     keep = []
     if index == 0 and cfg.finger_cutout:
-        keep.append(finger_window_polygon(cfg))
+        keep.append(finger_notch_polygon(cfg))
     if cfg.segment_count == 1:
         keep.append(wedge_polygon(cfg))
     for pad in pad_polygons(cfg, index):

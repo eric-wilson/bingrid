@@ -33,7 +33,7 @@ from ...config import (
     ConnectorConfig,
     PlateConfig,
     can_print_pose,
-    finger_window,
+    finger_notch,
     parse_length_mm,
     parse_scale,
     scaled_can_config,
@@ -115,11 +115,12 @@ OPTIONS = (
     ),
     OptionSpec(
         "finger_cutout", "--no-finger-cutout", OptionType.BOOL,
-        "disable the finger windows in both side walls at the lead can",
+        "disable the open-front finger notches in both side walls at the "
+        "lead can",
         default=True, bool_style=BoolStyle.NEGATIVE_OFF,
         prompt_label="Finger cutouts",
-        prompt_help="finger windows in both side walls at the lead can (on by "
-        "default)",
+        prompt_help="open-front finger notches in both side walls at the lead "
+        "can (on by default)",
     ),
     OptionSpec(
         "gridfinity_base", "--gridfinity-base", OptionType.BOOL,
@@ -336,11 +337,14 @@ def _grip_lines(config: CanDispenserConfig) -> "list[str]":
     n = config.segment_count
     lines = []
     if config.finger_cutout:
-        _xc, _zc, r = finger_window(config)
+        notch = finger_notch(config)
         where = "front piece" if n > 1 else "front end"
         lines.append(
             f"  finger cutouts: on ({where}, both side walls, "
-            f"{2 * r:.3g} x {2 * math.sqrt(2.0) * r:.3g} mm window)"
+            f"{notch.height:.3g} x {notch.x_apex:.3g} mm notch open to the "
+            "front edge"
+            + (", shortened to fit the shelf" if notch.shortened else "")
+            + ")"
         )
     else:
         lines.append("  finger cutouts: off")
@@ -376,7 +380,7 @@ def _grip_lines(config: CanDispenserConfig) -> "list[str]":
     if any(p.up == "+Z" for p in poses):
         parts = (["the top tab"] if n > 1 else []) + ["the roof"]
         if config.finger_cutout:
-            parts.append("the finger-window crown")
+            parts.append("the finger-notch ceiling")
         what = ", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 \
             else parts[0]
         lines.append(f"  note: flat prints need support under {what}")

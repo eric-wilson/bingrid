@@ -223,8 +223,8 @@ def test_clearances_unscaled(app_mod, fit):
 
 
 def test_front_lip_capped_at_can_radius_reported(app_mod):
-    # A 2.6 mm test can is too small for a bordered finger window
-    # (front-apex guard), so this lip-clamp check turns it off.
+    # A 2.6 mm test can is too small for a bordered finger notch
+    # (axis guard), so this lip-clamp check turns it off.
     cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.04",
                "--no-finger-cutout")
     assert cfg.front_lip_z == pytest.approx(cfg.can_dia / 2.0)
@@ -256,13 +256,21 @@ def test_scaled_hex_rib_meets_min_wall(app_mod, scale):
 )
 def test_every_segment_cuts_cells(app_mod, argv, pattern):
     cfg = _cfg(app_mod, *argv, "--side-pattern", pattern)
+    if argv[-1] == "0.1" and pattern == "slots":
+        # x0.1 slots: the open-front finger notch reaches past the lead can,
+        # leaving no full-border slot on the ~20 mm front piece -> the
+        # reported solid fallback; without the notch every piece cuts slots.
+        assert cfg.side_pattern == "solid"
+        assert cfg.adjustments[-1].startswith("side pattern slots -> solid")
+        cfg = _cfg(app_mod, *argv, "--side-pattern", pattern,
+                   "--no-finger-cutout")
     assert cfg.side_pattern == pattern
     counts = [side_pattern_cell_count(cfg, i)
               for i in range(cfg.segment_count)]
     assert all(n >= 1 for n in counts), counts
 
 
-@pytest.mark.parametrize("scale", ["0.05", "0.07"])
+@pytest.mark.parametrize("scale", ["0.055", "0.07"])
 def test_tiny_single_piece_falls_back_to_solid_reported(app_mod, scale):
     cfg = _cfg(app_mod, "--total-length", "200", "--scale", scale)
     assert cfg.segment_count == 1
@@ -273,7 +281,7 @@ def test_tiny_single_piece_falls_back_to_solid_reported(app_mod, scale):
 
 
 def test_tiny_single_piece_slots_keep_cells(app_mod):
-    # Without the finger window, the slot next to the single-piece wedge lip
+    # Without the finger notch, the slot next to the single-piece wedge lip
     # is suppressed (wedge keepout) and the other one is kept.
     cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.05",
                "--side-pattern", "slots", "--no-finger-cutout")
@@ -281,10 +289,23 @@ def test_tiny_single_piece_slots_keep_cells(app_mod):
     assert side_pattern_cell_count(cfg, 0) == 1
 
 
-def test_tiny_single_piece_slots_finger_window_falls_back_to_solid(app_mod):
-    # With the finger window (default) no slot keeps a full border at x0.05:
+def test_tiny_single_piece_finger_notch_does_not_fit_x005(app_mod, tmp_path,
+                                                         capsys):
+    # At x0.05 (a 3.3 mm can) the clamped lip + border leave no finger notch
+    # below the can's axis: the actionable exit 2, never a silent drop.
+    rc = app_mod.main(["can", "--total-length", "200", "--scale", "0.05",
+                       "--side-pattern", "slots", "--no-input",
+                       "--output-dir", str(tmp_path)])
+    assert rc == 2
+    assert ("error: --scale 0.05: finger cutout does not fit this can/shelf; "
+            "use --no-finger-cutout; or raise --scale") in \
+        capsys.readouterr().out
+
+
+def test_tiny_single_piece_slots_finger_notch_falls_back_to_solid(app_mod):
+    # With the finger notch (default) no slot keeps a full border at x0.06:
     # the reported solid fallback, never a silent drop.
-    cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.05",
+    cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.06",
                "--side-pattern", "slots")
     assert cfg.side_pattern == "solid"
     assert cfg.adjustments[-1].startswith("side pattern slots -> solid")
@@ -311,8 +332,9 @@ def test_dovetail_fit_guard_exits_2(app_mod, tmp_path, capsys):
 
 def test_dovetail_fit_guard_skips_single_piece(app_mod):
     # 200 mm is one piece (no joint) -> the dovetail-fits guard never fires.
+    # (x0.05 is too small for the finger notch, so it is off here.)
     cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.05",
-               "--slope-deg", "10")
+               "--slope-deg", "10", "--no-finger-cutout")
     assert cfg.segment_count == 1
 
 

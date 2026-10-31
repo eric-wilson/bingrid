@@ -1,15 +1,18 @@
 """Integration tests for the can-grip features, MEASURED on our own meshes.
 
-Covers the top dovetail (pad + joint at every seam), the finger windows, the
+Covers the top dovetail (pad + joint at every seam), the finger notches, the
 single-piece wedge lip, the stack-lip chamfers and the on-end print export:
 
     a. every exported piece is ONE connected watertight solid
     b. top pad + top dovetail at each seam; assembled pair is interference
        free with the full-size gap, assembles in ONE vertical motion; lane
        clearance >= lane_bore; a second shelf still seats on the first
-    c. finger windows: both side walls, front piece only, solid border
+    c. finger notches: open to the front edge (a straight finger path from
+       the lead can out the front is clear; the old closed window fails it),
+       both side walls, front piece only, lip/floor/rail intact, no slivers
     d. on-end export: min z = 0, standing on the specified face, tabs up
-    e. no overhang > 45 deg on end except documented bounded bridges
+    e. no overhang > 45 deg on end except documented bounded bridges (zero
+       from the notch); flat: the notch ceiling is the reported overhang
     f. --print-orientation flat reproduces the use-frame geometry
 
 Fixtures build through the real CLI into ``tmp_path`` (never ``samples/``)
@@ -29,8 +32,8 @@ from bingrid.config import (
     MIN_PRINT_WALL,
     can_print_pose,
     channel_top_z,
-    finger_window,
-    finger_window_polygon,
+    finger_notch,
+    finger_notch_polygon,
     floor_top_z,
     hex_min_gap,
     pad_polygons,
@@ -46,6 +49,7 @@ A_ARGV = ("--type", "chunky", "--total-length", "16in")
 B_ARGV = ("--type", "chunky", "--total-length", "16in", "--scale", "0.25")
 C_ARGV = ("--type", "soda", "--total-length", "200")
 D_ARGV = ("--type", "soda", "--total-length", "22in", "--scale", "0.25")
+F_ARGV = ("--type", "soda", "--total-length", "200", "--scale", "0.25")
 
 
 def _can():
@@ -131,8 +135,13 @@ def D(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def F(tmp_path_factory):
+    return _build("F", F_ARGV, tmp_path_factory)
+
+
+@pytest.fixture(scope="module")
 def E(tmp_path_factory):
-    """Chunky 16in x0.25 floor-down, with / without finger windows, hex and
+    """Chunky 16in x0.25 floor-down, with / without finger notches, hex and
     solid side walls."""
     flat = (*B_ARGV, "--print-orientation", "flat")
     return dict(
@@ -147,8 +156,8 @@ def E(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def A_solid(tmp_path_factory):
-    """Full-size chunky with solid walls (sweep + window volume), with and
-    without finger windows."""
+    """Full-size chunky with solid walls (sweep + notch volume), with and
+    without finger notches."""
     return dict(
         on=_build("As", (*A_ARGV, "--side-pattern", "solid"),
                   tmp_path_factory),
@@ -214,7 +223,7 @@ def _assembled(models, cfg, i):
 
 # --- (a) one connected watertight solid ---------------------------------------
 
-@pytest.mark.parametrize("name", ["A", "B", "C", "D"])
+@pytest.mark.parametrize("name", ["A", "B", "C", "D", "F"])
 def test_a_every_piece_one_watertight_solid(request, name):
     data = request.getfixturevalue(name)
     for model, insp, stl in zip(data["models"], data["insps"], data["stls"]):
@@ -398,78 +407,176 @@ def test_b_second_assembled_shelf_seats(request, name):
     assert _ivol(lower, dropped) > 0.0
 
 
-# --- (c) finger windows ------------------------------------------------------
+# --- (c) finger notches (open to the front edge) ------------------------------
+
+def _old_lemon_polygon(cfg, samples=64):
+    """The REPLACED closed "lemon" window (r = 0.25 dia circle at the lead
+    can, 45 deg apexes on both X ends), rebuilt here as a regression
+    control for the open-front probe."""
+    r_lane = cfg.lane_bore / 2.0
+    xc = cfg.front_lip_base_x + r_lane
+    zc = floor_top_z(cfg, 0.0, xc) + r_lane
+    r = 0.25 * cfg.can_dia
+    k = math.sqrt(2.0) * r
+    pts = [(xc + k, zc)]
+    for i in range(samples + 1):
+        a = math.radians(45.0 + 90.0 * i / samples)
+        pts.append((xc + r * math.cos(a), zc + r * math.sin(a)))
+    pts.append((xc - k, zc))
+    for i in range(samples + 1):
+        a = math.radians(225.0 + 90.0 * i / samples)
+        pts.append((xc + r * math.cos(a), zc + r * math.sin(a)))
+    return pts
+
+
+def _finger_path(cfg, sign):
+    """The volume a pinching finger sweeps on side wall ``sign``: a probe
+    box (12 x wall+2 x 12 mm at full size, x scale in X/Z) centred on the
+    lead can's axis, dragged from the lead can's centre straight out the
+    front to past x = 0. Spans the whole wall thickness plus 1 mm each side
+    (into the lane and outside the shelf)."""
+    import cadquery as cq
+
+    s = getattr(cfg, "scale", 1.0)
+    px = pz = 12.0 * s
+    py = cfg.wall + 2.0
+    n = finger_notch(cfg)
+    x0, x1 = -px - 1.0, n.xc + px / 2.0
+    y = sign * (cfg.outer_width / 2.0 - cfg.wall / 2.0)
+    assert n.z_lo < n.zc - pz / 2 and n.zc + pz / 2 < n.z_hi  # fits the band
+    return cq.Workplane("XY").box(x1 - x0, py, pz).translate(
+        ((x0 + x1) / 2.0, y, n.zc))
+
+
+def _probe_hit(model, cfg):
+    """Solid volume (mm^3) the finger path hits, per side wall (+Y, -Y)."""
+    return [_ivol(model, _finger_path(cfg, sign)) for sign in (1, -1)]
+
+
+@pytest.mark.parametrize("name", ["A", "B", "C", "D", "F"])
+def test_c_open_front_finger_path_is_clear(request, name):
+    data = request.getfixturevalue(name)
+    cfg = data["cfg"]
+    hits = _probe_hit(data["models"][0], cfg)
+    assert max(hits) < 1e-6, f"finger path hits {hits} mm^3"
+    # Measured on the exported mesh too: the probe's centre line is void
+    # in both walls from the can centre out past the front edge.
+    n = finger_notch(cfg)
+    y = cfg.outer_width / 2.0 - cfg.wall / 2.0
+    xs = np.arange(-0.5, n.xc, 0.25)
+    for sign in (1, -1):
+        pts = [(x, sign * y, n.zc) for x in xs]
+        assert not any(_solid_at(data["use"][0], pts)), sign
+
 
 @pytest.mark.parametrize("which", ["full", "quarter"])
-def test_c_window_volume_and_front_only(which, A_solid, E):
+def test_c_old_lemon_window_fails_the_probe(which, A_solid, E):
+    # Regression control: the replaced closed window kept a strip of wall
+    # between it and the front edge, which the finger path hits.
+    from bingrid.geometry import _xz_prism
+
+    off = A_solid["off"] if which == "full" else E["solid_nf"]
+    cfg = off["cfg"]
+    lemon = off["models"][0].cut(
+        _xz_prism(_old_lemon_polygon(cfg), cfg.outer_width + 2.0))
+    hits = _probe_hit(lemon, cfg)
+    assert min(hits) > 1.0, hits
+    # ... and the notch clears the same path on the same shelf.
+    on = A_solid["on"] if which == "full" else E["solid"]
+    assert max(_probe_hit(on["models"][0], cfg)) < 1e-6
+
+
+@pytest.mark.parametrize("which", ["full", "quarter"])
+def test_c_notch_volume_and_front_only(which, A_solid, E):
     pair = (A_solid["on"], A_solid["off"]) if which == "full" else \
         (E["solid"], E["solid_nf"])
     on, off = pair
     cfg = on["cfg"]
-    _xc, _zc, r = finger_window(cfg)
-    expected = 2 * cfg.wall * (math.pi / 2 + 2) * r * r
+    n = finger_notch(cfg)
+    h = n.height
+    expected = 2 * cfg.wall * (n.x_full * h + h * h / 4)
     removed = _vol(off["models"][0]) - _vol(on["models"][0])
-    assert removed == pytest.approx(expected, rel=0.03)
+    assert removed == pytest.approx(expected, rel=0.005)
     for a, b in zip(on["models"][1:], off["models"][1:]):
         assert _vol(a) == pytest.approx(_vol(b), abs=1e-3)
     y = cfg.outer_width / 2.0 - cfg.wall / 2.0
     for k, insp in enumerate(on["use"]):
         for sign in (1, -1):
             sl = insp.slice_at(sign * y, "y")
-            assert sl.hole_count == (1 if k == 0 else 0), (k, sign)
-            if k == 0:
-                z_ext, x_ext = sl.hole_extents[0]
-                assert z_ext == pytest.approx(2 * r, abs=0.2)
-                assert x_ext == pytest.approx(2 * math.sqrt(2) * r, abs=0.2)
+            # The notch is NOT a closed window: it opens the wall outline.
+            assert sl.hole_count == 0, (k, sign)
+    # Side wall (solid) at mid notch length: solid below z_lo and above
+    # z_hi (the C around the notch), void exactly in the band.
+    for sign in (1, -1):
+        runs = _runs(on["use"][0], (n.x_full / 2.0, sign * y, 0.0), "z")
+        assert len(runs) == 2, runs
+        (a0, a1), (b0, b1) = runs
+        assert a0 <= cfg.wall  # (the rounded bottom corner)
+        assert a1 == pytest.approx(n.z_lo, abs=TOL)
+        assert b0 == pytest.approx(n.z_hi, abs=TOL)
+        assert a1 - a0 >= MIN_PRINT_WALL and b1 - b0 >= MIN_PRINT_WALL
+        # The top rail (roof + border) stays tied to the wall above it.
+        assert b1 - b0 >= cfg.top_rail + cfg.pattern_wall - TOL
 
 
-@pytest.mark.parametrize("name", ["A", "B", "C"])
-def test_c_window_border_and_no_slivers(request, name):
-    from shapely.geometry import Polygon
+@pytest.mark.parametrize("name", ["A", "B", "C", "F"])
+def test_c_notch_border_and_no_slivers(request, name):
+    from shapely.geometry import Polygon, box
 
     data = request.getfixturevalue(name)
     cfg = data["cfg"]
     lim = MIN_PRINT_WALL - TOL
-    lemon = Polygon(finger_window_polygon(cfg))
+    n = finger_notch(cfg)
+    notch = Polygon(finger_notch_polygon(cfg)).intersection(
+        box(0.0, -1e3, 1e3, 1e3))
     for sign in (1, -1):
         loops = _wall_loops(data["use"][0], sign * (cfg.outer_width / 2.0
                                                     - cfg.wall / 2.0))
         outline, holes = loops[0], loops[1:]
-        win = [h for h in holes if h.area > 0.9 * lemon.area]
-        assert len(win) == 1
-        win = win[0]
-        assert win.symmetric_difference(lemon).area < 0.02 * lemon.area
-        assert outline.exterior.distance(win.exterior) >= lim
-        others = [h for h in holes if h is not win]
-        assert others, "hex pattern missing next to the window"
-        gap = min(win.exterior.distance(h.exterior) for h in others)
+        # The notch is cut out of the outline (open front), not a hole.
+        assert outline.intersection(notch).area < 0.01 * notch.area
+        assert outline.buffer(0.05).contains(
+            Polygon([(0, n.z_lo - 0.5), (1, n.z_lo - 0.5),
+                     (1, n.z_lo - 0.1), (0, n.z_lo - 0.1)]))
+        assert not any(h.area > 0.5 * notch.area for h in holes)
+        assert holes, "hex pattern missing"
+        # Every hex hole keeps a full border to the wall outline (which now
+        # includes the notch edge) and to the notch itself.
+        assert min(outline.exterior.distance(h.exterior)
+                   for h in holes) >= lim
+        gap = min(notch.distance(h) for h in holes)
         assert gap >= max(lim, cfg.pattern_wall - TOL), gap
-        # Suppressing cells never makes a rib thinner than the lattice's own
-        # (the scaled lattice is >= MIN_PRINT_WALL by hex_web_for; the
-        # full-size 12/2 mm lattice's diagonal rib is a pre-existing
-        # hex_min_gap value, reported separately).
         ribs = [a.exterior.distance(b.exterior)
-                for i, a in enumerate(others) for b in others[i + 1:]]
+                for i, a in enumerate(holes) for b in holes[i + 1:]]
         lattice = hex_min_gap(cfg.pattern_cell, cfg.pattern_web)
         assert min(ribs) >= min(lim, lattice - TOL)
 
 
-def test_c_floor_lip_rail_intact_under_window(E):
+def test_c_floor_lip_rail_intact_under_notch(E):
     on, off = E["hex"], E["hex_nf"]
     cfg = on["cfg"]
-    xc, _zc, _r = finger_window(cfg)
-    for x in (cfg.front_lip_base_x / 2.0, xc):
-        a = _runs(on["use"][0], (x, 0.0, 0.0), "z")
-        b = _runs(off["use"][0], (x, 0.0, 0.0), "z")
-        assert len(a) == len(b)
-        for (a0, a1), (b0, b1) in zip(a, b):
-            assert a0 == pytest.approx(b0, abs=TOL)
-            assert a1 == pytest.approx(b1, abs=TOL)
-    # Window really is open in both walls at its center (and closed without,
-    # checked on solid walls: a hex cell may sit there when it is off).
-    _xc, zc, _r = finger_window(cfg)
+    n = finger_notch(cfg)
+    for x in (cfg.front_lip_base_x / 2.0, n.xc, n.x_full):
+        for y in (0.0, cfg.lane_width / 2.0 - 0.3,
+                  -cfg.lane_width / 2.0 + 0.3):
+            a = _runs(on["use"][0], (x, y, 0.0), "z")
+            b = _runs(off["use"][0], (x, y, 0.0), "z")
+            assert len(a) == len(b)
+            for (a0, a1), (b0, b1) in zip(a, b):
+                assert a0 == pytest.approx(b0, abs=TOL)
+                assert a1 == pytest.approx(b1, abs=TOL)
+    # The lip is all there across the lane, right up to its top.
+    f0 = floor_top_z(cfg, 0.0, 0.0)
+    pts = [(x, y, z)
+           for x in np.linspace(0.05, cfg.front_lip_base_x - 0.05, 4)
+           for y in np.linspace(-cfg.lane_width / 2 + 0.2,
+                                cfg.lane_width / 2 - 0.2, 7)
+           for z in np.linspace(f0 + 0.05, f0 + cfg.front_lip_z - 0.05, 5)]
+    assert all(_solid_at(on["use"][0], pts))
+    # Notch really is open in both walls (and closed without, checked on
+    # solid walls: a hex cell may sit there when it is off).
     y = cfg.outer_width / 2.0 - cfg.wall / 2.0
-    pts = [(xc, y, zc), (xc, -y, zc)]
+    pts = [(x, s * y, n.z_mid) for x in (0.1, n.xc, n.x_full) for s in (1, -1)]
     assert not any(_solid_at(on["use"][0], pts))
     assert not any(_solid_at(E["solid"]["use"][0], pts))
     assert all(_solid_at(E["solid_nf"]["use"][0], pts))
@@ -477,7 +584,7 @@ def test_c_floor_lip_rail_intact_under_window(E):
 
 # --- (d) on-end export pose --------------------------------------------------
 
-@pytest.mark.parametrize("name", ["A", "B", "C", "D"])
+@pytest.mark.parametrize("name", ["A", "B", "C", "D", "F"])
 def test_d_on_end_rests_on_specified_face(request, name):
     data = request.getfixturevalue(name)
     cfg, segs = data["cfg"], data["segs"]
@@ -500,12 +607,24 @@ def test_d_on_end_rests_on_specified_face(request, name):
         polys = footprint.polygons_full
         if seg.is_front and not seg.is_back:
             assert pose.up == "+X"
-            # The open front end: one ring around the dispense opening above
-            # the lip (opening = roof underside - lip top, lane wide).
-            assert len(polys) == 1 and sl.hole_count == 1
-            h = sorted(sl.hole_extents[0])
-            assert h == pytest.approx(sorted((ct - (f0 + cfg.front_lip_z),
-                                              cfg.lane_width)), abs=0.3)
+            # The open front end. The finger notches open both side walls
+            # through the front edge, so the old ring around the dispense
+            # opening is two islands on the bed: the lower U (floor, lip,
+            # walls up to z_lo) and the upper arch (walls from z_hi + roof),
+            # joined behind the notch. Print x = model_zmax/2 - model z.
+            n = finger_notch(cfg)
+            assert len(polys) == 2 and sl.hole_count == 0
+            zh = pose.model_zmax / 2.0
+            for sign in (1, -1):
+                y = sign * (cfg.outer_width / 2.0 - cfg.wall / 2.0)
+                runs = _runs(insp, (0.0, y, 0.2), "x")
+                gaps = [(a[1], b[0]) for a, b in zip(runs, runs[1:])]
+                assert len(gaps) == 1, runs
+                g0, g1 = gaps[0]
+                assert zh - g1 == pytest.approx(n.z_lo, abs=0.1)
+                assert zh - g0 == pytest.approx(n.z_hi, abs=0.1)
+            # The dispense opening above the lip is still lane wide.
+            assert f0 + cfg.front_lip_z < n.z_lo and n.z_hi < ct
         elif seg.is_back:
             assert pose.up == "-X"
             # Solid back wall (back piece and single piece).
@@ -587,7 +706,7 @@ def _check_overhangs(data):
     from shapely.geometry import Point, Polygon
 
     cfg = data["cfg"]
-    lemon = Polygon(finger_window_polygon(cfg)).buffer(0.5)
+    notch = Polygon(finger_notch_polygon(cfg)).buffer(0.5)
     report = []
     for seg, insp in zip(data["segs"], data["insps"]):
         pose = can_print_pose(cfg, seg.index)
@@ -606,7 +725,7 @@ def _check_overhangs(data):
             for x, y, z in cen:
                 p = Point(x, z)
                 if seg.is_front and cfg.finger_cutout:
-                    assert not lemon.contains(p), "finger window overhang"
+                    assert not notch.contains(p), "finger notch overhang"
                 if kind == "hex":
                     assert not any(pad.contains(p) for pad in pads), \
                         "top pad overhang"
@@ -614,7 +733,7 @@ def _check_overhangs(data):
     return report
 
 
-@pytest.mark.parametrize("name", ["A", "B", "C", "D"])
+@pytest.mark.parametrize("name", ["A", "B", "C", "D", "F"])
 def test_e_no_unsupported_overhang_on_end(request, name):
     data = request.getfixturevalue(name)
     report = _check_overhangs(data)
@@ -622,6 +741,62 @@ def test_e_no_unsupported_overhang_on_end(request, name):
         # Only interior pieces may have the bounded socket ceilings.
         if not (seg.male_pos and seg.female_neg):
             assert kinds["socket"] == 0
+
+
+def _notch_steep_area(cfg, insp, pose):
+    """Area (mm^2) of downward faces steeper than 45 deg (above the first
+    layer) on the side walls within 0.5 mm of the finger notch."""
+    from shapely.geometry import Point, Polygon
+
+    notch = Polygon(finger_notch_polygon(cfg)).buffer(0.5)
+    m = insp.mesh
+    nz = m.face_normals[:, 2]
+    cz = m.triangles_center[:, 2]
+    flagged = np.where((nz < -(COS45 + 0.02)) & (cz > 0.3))[0]
+    if pose.up == "+Z":
+        cen = m.triangles_center[flagged]
+    else:
+        cen = _to_model(pose, m.triangles_center[flagged])
+    side = np.abs(cen[:, 1]) >= cfg.lane_width / 2.0 - 0.05
+    near = np.array([notch.contains(Point(x, z)) for x, _y, z in cen],
+                    dtype=bool)
+    return float(m.area_faces[flagged[side & near]].sum())
+
+
+@pytest.mark.parametrize("name", ["A", "B", "C", "D", "F"])
+def test_e_notch_zero_steep_area_on_end(request, name):
+    # Front piece (+X up: the apex is the hole's roof, 45 deg flanks) and
+    # single piece (-X up: open end at the top), full size and x0.25.
+    data = request.getfixturevalue(name)
+    cfg = data["cfg"]
+    seg = data["segs"][0]
+    pose = can_print_pose(cfg, 0)
+    assert pose.up == ("-X" if seg.is_back else "+X")
+    assert _notch_steep_area(cfg, data["insps"][0], pose) == 0.0
+
+
+def test_e_flat_notch_ceiling_is_the_reported_overhang(E):
+    # Flat (floor down): the side walls are vertical and the notch's upper
+    # edge is a ceiling anchored only at its back (the front is open), so it
+    # cannot be a 45 deg roof without cutting the top rail. It is the one
+    # documented flat overhang from the notch -- exactly the two wall-thick
+    # strips over x in [0, x_full] (the apex flanks are 45 deg) -- and the
+    # summary lists it under "flat prints need support".
+    data = E["hex"]
+    cfg = data["cfg"]
+    n = finger_notch(cfg)
+    pose = can_print_pose(cfg, 0)
+    assert pose.up == "+Z"
+    area = _notch_steep_area(cfg, data["insps"][0], pose)
+    assert area == pytest.approx(2 * cfg.wall * n.x_full, rel=0.01)
+    # Control on solid walls (with hex and no notch, cells sit there and
+    # their roofs would count): none without the notch.
+    assert _notch_steep_area(cfg, E["solid_nf"]["insps"][0], pose) == 0.0
+    assert _notch_steep_area(cfg, E["solid"]["insps"][0], pose) == \
+        pytest.approx(2 * cfg.wall * n.x_full, rel=0.01)
+    lines = _can().summary(cfg, []).splitlines()
+    assert ("  note: flat prints need support under the top tab, the roof "
+            "and the finger-notch ceiling") in lines
 
 
 # --- (f) flat reproduces the use-frame geometry --------------------------------
@@ -645,11 +820,12 @@ def test_f_flat_reproduces_use_frame(E, B):
     z_tab = ct - cfg.top_pad + cfg.top_tab_height / 2.0
     assert _solid_at(data["insps"][0],
                      [(cfg.seg_length + conn.depth / 2.0, 0.0, z_tab)])[0]
-    xc, zc, _r = finger_window(cfg)
+    n = finger_notch(cfg)
     y = cfg.outer_width / 2.0 - cfg.wall / 2.0
-    assert not _solid_at(data["insps"][0], [(xc, y, zc)])[0]
-    assert not _solid_at(E["solid"]["insps"][0], [(xc, y, zc)])[0]
-    assert _solid_at(E["solid_nf"]["insps"][0], [(xc, y, zc)])[0]
+    pt = [(n.xc, y, n.zc)]
+    assert not _solid_at(data["insps"][0], pt)[0]
+    assert not _solid_at(E["solid"]["insps"][0], pt)[0]
+    assert _solid_at(E["solid_nf"]["insps"][0], pt)[0]
 
 
 # --- wedge lip vs side pattern (design review round 2, finding 1) ------------

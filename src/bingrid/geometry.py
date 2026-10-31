@@ -32,7 +32,7 @@ from .config import (
     STACK_INSET,
     Plane,
     channel_top_z,
-    finger_window_polygon,
+    finger_notch_polygon,
     floor_top_z,
     pad_polygons,
     side_pattern_cells,
@@ -1957,15 +1957,18 @@ class TopJointFeature(DispenserFeature):
 
 
 class FingerCutoutFeature(DispenserFeature):
-    """Finger windows through BOTH side walls at the lead can (front piece or
-    single piece only), so the lead can can be pinched from both sides.
+    """Finger notches through BOTH side walls at the lead can (front piece or
+    single piece only), so the lead can can be pinched by its ends and slid
+    straight out the front.
 
-    The window is the double-pointed "lemon" of
-    :func:`config.finger_window_polygon` (45 deg apexes on both X ends, round
-    top and bottom), self-supporting whichever X end the piece stands on.
-    The config guards keep a ``pattern_wall`` border to the lip, floor, roof,
-    seam and pads, so the full-width tool only removes side-wall material
-    (the lane is void there). Self-skips when ``finger_cutout`` is off.
+    The notch is the open-front pentagon of
+    :func:`config.finger_notch_polygon`: open through the side wall's front
+    edge (no wall between the fingers and the front of the shelf), closed at
+    the back by a 45 deg apex, so it prints without sag standing on either
+    end. The config guards keep a ``pattern_wall`` border to the lip, floor,
+    roof, seam and pads, so the full-width tool only removes side-wall
+    material (the lane is void there, above the lip). Self-skips when
+    ``finger_cutout`` is off.
     """
 
     def apply(
@@ -1976,7 +1979,7 @@ class FingerCutoutFeature(DispenserFeature):
     ) -> cq.Workplane:
         if not config.finger_cutout or not segment.is_front:
             return model
-        tool = _xz_prism(finger_window_polygon(config), config.outer_width + 2.0)
+        tool = _xz_prism(finger_notch_polygon(config), config.outer_width + 2.0)
         return model.cut(tool)
 
 
