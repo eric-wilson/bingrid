@@ -432,16 +432,18 @@ def _old_lemon_polygon(cfg, samples=64):
 def _finger_path(cfg, sign):
     """The volume a pinching finger sweeps on side wall ``sign``: a probe
     box (12 x wall+2 x 12 mm at full size, x scale in X/Z) centred on the
-    lead can's axis, dragged from the lead can's centre straight out the
-    front to past x = 0. Spans the whole wall thickness plus 1 mm each side
-    (into the lane and outside the shelf)."""
+    lead can's axis, dragged from inside the notch's full-height region
+    (its back face 1 mm in front of ``x_full``) straight out the front to
+    past x = 0. Spans the whole wall thickness plus 1 mm each side (into the
+    lane and outside the shelf)."""
     import cadquery as cq
 
     s = getattr(cfg, "scale", 1.0)
     px = pz = 12.0 * s
     py = cfg.wall + 2.0
     n = finger_notch(cfg)
-    x0, x1 = -px - 1.0, n.xc + px / 2.0
+    x0, x1 = -px - 1.0, n.x_full - 1.0
+    assert x1 - x0 > 2 * px  # a real sweep, not just the start pose
     y = sign * (cfg.outer_width / 2.0 - cfg.wall / 2.0)
     assert n.z_lo < n.zc - pz / 2 and n.zc + pz / 2 < n.z_hi  # fits the band
     return cq.Workplane("XY").box(x1 - x0, py, pz).translate(
@@ -460,10 +462,10 @@ def test_c_open_front_finger_path_is_clear(request, name):
     hits = _probe_hit(data["models"][0], cfg)
     assert max(hits) < 1e-6, f"finger path hits {hits} mm^3"
     # Measured on the exported mesh too: the probe's centre line is void
-    # in both walls from the can centre out past the front edge.
+    # in both walls from the full-height region out past the front edge.
     n = finger_notch(cfg)
     y = cfg.outer_width / 2.0 - cfg.wall / 2.0
-    xs = np.arange(-0.5, n.xc, 0.25)
+    xs = np.arange(-0.5, n.x_full - 1.0, 0.25)
     for sign in (1, -1):
         pts = [(x, sign * y, n.zc) for x in xs]
         assert not any(_solid_at(data["use"][0], pts)), sign
@@ -500,6 +502,13 @@ def test_c_notch_volume_and_front_only(which, A_solid, E):
     for a, b in zip(on["models"][1:], off["models"][1:]):
         assert _vol(a) == pytest.approx(_vol(b), abs=1e-3)
     y = cfg.outer_width / 2.0 - cfg.wall / 2.0
+    # The notch ends at the lead can's centre: solid wall just behind the
+    # apex tip, open just in front of it.
+    assert n.x_apex == pytest.approx(n.xc, abs=0.1)
+    behind = [(n.x_apex + 0.5, s * y, n.z_mid) for s in (1, -1)]
+    ahead = [(n.x_apex - 0.5, s * y, n.z_mid) for s in (1, -1)]
+    assert all(_solid_at(on["use"][0], behind))
+    assert not any(_solid_at(on["use"][0], ahead))
     for k, insp in enumerate(on["use"]):
         for sign in (1, -1):
             sl = insp.slice_at(sign * y, "y")
@@ -556,7 +565,7 @@ def test_c_floor_lip_rail_intact_under_notch(E):
     on, off = E["hex"], E["hex_nf"]
     cfg = on["cfg"]
     n = finger_notch(cfg)
-    for x in (cfg.front_lip_base_x / 2.0, n.xc, n.x_full):
+    for x in (cfg.front_lip_base_x / 2.0, n.x_full, n.x_apex):
         for y in (0.0, cfg.lane_width / 2.0 - 0.3,
                   -cfg.lane_width / 2.0 + 0.3):
             a = _runs(on["use"][0], (x, y, 0.0), "z")
@@ -576,7 +585,8 @@ def test_c_floor_lip_rail_intact_under_notch(E):
     # Notch really is open in both walls (and closed without, checked on
     # solid walls: a hex cell may sit there when it is off).
     y = cfg.outer_width / 2.0 - cfg.wall / 2.0
-    pts = [(x, s * y, n.z_mid) for x in (0.1, n.xc, n.x_full) for s in (1, -1)]
+    pts = [(x, s * y, n.z_mid) for x in (0.1, n.x_full / 2.0, n.x_full)
+           for s in (1, -1)]
     assert not any(_solid_at(on["use"][0], pts))
     assert not any(_solid_at(E["solid"]["use"][0], pts))
     assert all(_solid_at(E["solid_nf"]["use"][0], pts))
@@ -822,7 +832,7 @@ def test_f_flat_reproduces_use_frame(E, B):
                      [(cfg.seg_length + conn.depth / 2.0, 0.0, z_tab)])[0]
     n = finger_notch(cfg)
     y = cfg.outer_width / 2.0 - cfg.wall / 2.0
-    pt = [(n.xc, y, n.zc)]
+    pt = [(n.x_full / 2.0, y, n.zc)]
     assert not _solid_at(data["insps"][0], pt)[0]
     assert not _solid_at(E["solid"]["insps"][0], pt)[0]
     assert _solid_at(E["solid_nf"]["insps"][0], pt)[0]

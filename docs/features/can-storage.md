@@ -797,6 +797,7 @@ raw-dims flags, so precheck/build_config never inspect raw argv.
 | 11a | `scale` | `--scale` | STR | `"1"` | — | — | working-miniature scale, `0 < S <= 1` (`0.25` or `1/4`); layout stays full-size (see "Scaled prototypes (`--scale`)") |
 | 12 | `stack` | `--no-stack` | BOOL | `True` | `NEGATIVE_OFF` (no `negative_flag`) | — | disable the vertical stacking interface |
 | 12a | `finger_cutout` | `--no-finger-cutout` | BOOL | `True` | `NEGATIVE_OFF` (no `negative_flag`) | — | disable the open-front finger notches in both side walls at the lead can |
+| 12b | `finger_depth` | `--finger-depth` | FLOAT | `None` (auto) | — | `(("finger_cutout",True),)` | finger notch depth: apex tip distance from the front edge, mm at full size (scales with `--scale`; default: at the lead can's centre) |
 | 13 | `gridfinity_base` | `--gridfinity-base` | BOOL | `False` | `POSITIVE_ON` | — | add a Gridfinity foot base under a flat pad (default: plain sloped floor) |
 | 13a | `print_orientation` | `--print-orientation` | CHOICE | `on-end` | `("on-end","flat")` | — | export pose: `on-end` (front/interior pieces on their front end, back/single piece on its back wall) or `flat` (floor down) |
 | 14 | `output_dir` | `--output-dir` | PATH | `Path(".output")` | — | — | directory for STL/STEP output |
@@ -891,7 +892,7 @@ Built can dispenser: chunky (dia 78 x len 126 mm)
   total length 406.4 mm, 2 segments @ 203.2 mm each (identical footprint, slope-offset floor)
   capacity 5 cans overall (~3 per segment, nominal split)
   slope 2 deg, side pattern hex, joint: dovetail (snap-detent) + top dovetail, stack: on, gridfinity base: off
-  finger cutouts: on (front piece, both side walls, 42.7 x 82.3 mm notch open to the front edge)
+  finger cutouts: on (front piece, both side walls, 42.7 x 41.4 mm notch open to the front edge)
   top dovetail: 6 mm pad under the roof at each seam (no detent)
   print orientation: on-end (rotated at export; built in use frame)
     seg1of2: stands on its open front end, dovetail tabs up (print bbox 101.4 x 130.8 x 209.2 mm)
@@ -904,8 +905,7 @@ The grip / orientation lines come after the slope line (after the "clearances
 kept full-size" line in the scaled summary) and always before the "wrote"
 lines. A `flat` (or Gridfinity-forced-flat) piece adds `note: flat prints need
 support under the top tab, the roof and the finger-notch ceiling` (parts that do
-not apply are dropped). A notch cut back on a very short shelf adds `, shortened
-to fit the shelf` to the finger line. `--side-pattern slots` on end adds `note: slots print as
+not apply are dropped). `--side-pattern slots` on end adds `note: slots print as
 ~N mm bridges on end; hex (default) prints cleaner`.
 
 The capacity line shows fully resolved numbers (`capacity 6 … ~3 per segment`),
@@ -1136,31 +1136,45 @@ walls to compete with fingers pulling a can out; with the window, the fingers
 pinching the can's ends hit that front strip as the can comes forward. The
 notch removes every bit of side wall between the fingers and the front of the
 shelf: pinch the can ends, lift the can over the front lip, slide it out in −X.
-An integration test drags a finger-sized probe from the lead can's centre out
-past `x = 0` in both walls and measures zero solid; the old window fails the
-same probe.
+An integration test drags a finger-sized probe from inside the notch's
+full-height region (1 mm in front of `x_full`) out past `x = 0` in both walls
+and measures zero solid; the old window fails the same probe.
+
+**Why it stops at the lead can's centre.** The first open-front notch ran a
+finger margin past the can's centre before its apex: about 40% of the way back
+on a 16in chunky front piece (apex at x = 82.3 of 203.2 mm). The user's
+feedback: the opening doesn't need to extend that far back and should be under
+~20%. By default the apex tip now ends at the lead can's centre, so the
+full-height opening covers the front half of the can (where the fingers pinch
+its ends) and the wall behind the can stays whole. `--finger-depth` sets the
+apex distance from the front edge (mm at full size) when a deeper or
+shallower notch is wanted.
 
 - **Shape (`config.finger_notch` / `finger_notch_polygon`).** A convex
   pentagon in the side wall's (x, z): open from the front edge (the tool
   starts `FINGER_FRONT_OVERCUT` = 1 mm in front of `x = 0`), full height back
-  to `x_full = xc + FINGER_REACH·can_dia` (0.25: a finger margin past the lead
-  can's centre `xc = wall + lane_bore/2`), then closed by two 45° flanks
-  meeting in a 90° apex at `x_apex = x_full + height/2`.
+  to `x_full = x_apex − height/2`, then closed by two 45° flanks meeting in a
+  90° apex at `x_apex`. By default `x_apex = xc`, the lead can's centre
+  (`xc = wall + lane_bore/2`); `--finger-depth D` sets `x_apex = D` (× S under
+  `--scale`). The height and the 45° flanks do not depend on the depth.
   - **Lower edge** `z_lo` = floor at the front + `front_lip_z` +
     `pattern_wall`: one border over the lip top, so the lip (and the
     single-piece wedge) and the floor are never cut and still retain the cans.
   - **Upper edge** `z_hi = zc + FINGER_TOP·can_dia` (0.35) over the lead can's
     axis `zc`, well under the roof: the top rail stays tied to the side wall
     above the notch, and the wall in front becomes a C around the notch.
-  - Size: chunky 42.7 tall × 82.3 deep (band 29.8–72.6 mm, apex at x = 82.3);
-    soda 35.9 × 69.9 (band 26.2–62.1); 16in chunky at 1/4: 10.7 × 21.2. That is
-    ~0.55 × can_dia tall, centred a few mm above the can axis (the lip + border
-    sets the bottom). It scales with the can under `--scale`; only the border
-    (`pattern_wall`, ≥ `MIN_PRINT_WALL`) is clamped, and that clamp is already
-    reported.
-  - On a very short shelf (e.g. `--count 1`) the reach is cut back so the apex
-    keeps a `pattern_wall` border to the segment end; the summary says
-    `shortened to fit the shelf`.
+  - Size (default depth): chunky 42.7 tall × 41.4 deep (band 29.8–72.6 mm,
+    full height to x = 20.0, apex at x = 41.4: 20% of the 203.2 mm front
+    piece); soda 35.9 × 35.4 (band 26.2–62.1, full height to x = 17.4: 19% of a
+    22in front piece, 18% of a 200 mm single piece); 16in chunky at 1/4:
+    10.7 × 11.0 (22% of the 50.8 mm piece, the clamped borders weigh more).
+    That is ~0.55 × can_dia tall, centred a few mm above the can axis (the
+    lip + border sets the bottom). It scales with the can under `--scale`;
+    only the border (`pattern_wall`, ≥ `MIN_PRINT_WALL`) is clamped, and that
+    clamp is already reported.
+  - `--finger-depth` under `--scale` is clamped like the other printable
+    minimums and reported in `printable minimums applied` (`finger depth A ->
+    B mm (FINGER_MIN_OPEN opening)`, or `(border to the segment end)`).
 - **Print rationale.** On end (the default) the front piece stands on its open
   front end (+X up): the notch is open at the bed, its upper/lower edges are
   vertical walls, and the closed back end is the hole's roof, a 45° apex (two
@@ -1169,7 +1183,7 @@ same probe.
   the notch is open at the print top and the apex is the hole's floor. Both
   show zero steep overhang from the notch, full size and at 1/4 (tested).
   **Flat** (`--print-orientation flat`): the side walls are vertical and the
-  notch's upper edge is a ceiling `x_full` long (60.9 mm chunky, 15.8 mm at
+  notch's upper edge is a ceiling `x_full` long (20.0 mm chunky, 5.6 mm at
   1/4). Because the front is open, it is anchored only at its back end (a
   cantilever, not a two-ended bridge), and a 45° roof would have to climb all
   the way to the front edge, through the top rail. It is left flat and listed
@@ -1178,18 +1192,23 @@ same probe.
 - **Guards** (exit 2 `finger cutout does not fit this can/shelf; use
   --no-finger-cutout`, plus `; or raise --scale` under `--scale`): the lower
   edge must sit below the lead can's axis (binds first on a small can: custom
-  8 or 12 mm cans, or soda at `--scale 0.05`); full height must reach past the
-  can's centre after any shortening; the upper edge must leave `pattern_wall`
-  under the roof; and (defensive) a border to the floor and the lip. On a split
-  shelf a notch within `pattern_wall` of the top dovetail pad raises `finger
-  cutout collides with the top dovetail pad; use --no-finger-cutout`.
+  8 or 12 mm cans, or soda at `--scale 0.05`); the upper edge must leave
+  `pattern_wall` under the roof; and (defensive) a border to the floor and the
+  lip. Depth guards: the full-height opening `x_full` must be at least
+  `FINGER_MIN_OPEN·can_dia` (0.15) so fingers still get in (`finger notch too
+  shallow: … set --finger-depth >= N mm or use --no-finger-cutout`), and the
+  apex must keep a `pattern_wall` border to the front piece's back end
+  (`--finger-depth D mm runs past the front piece (max M mm); lower
+  --finger-depth or use --no-finger-cutout`). On a split shelf a notch within
+  `pattern_wall` of the top dovetail pad raises `finger cutout collides with
+  the top dovetail pad; lower --finger-depth or use --no-finger-cutout`.
 - **No slivers.** Hex / slot cells are suppressed WHOLE when they come within
   `pattern_wall` of the notch, a top pad, or the single-piece wedge lip
   (`config.pattern_keepouts` / `side_pattern_cells`), so the narrowest rib next
   to any of them is ≥ the pattern border. The `--scale` solid fallback counts
-  the filtered cells (the deeper notch leaves no full-border slot on the
-  ~20 mm front piece of a 1/10-scale 16in soda shelf, so `slots` falls back to
-  solid there, reported).
+  the filtered cells (a deep `--finger-depth 70` leaves no full-border slot on
+  the ~12 mm single piece of a 200 mm shelf at `--scale 0.06`, so `slots` falls
+  back to solid there, reported; the default depth keeps one).
 - **Connectivity.** Removing the front border leaves each piece one solid: the
   lower arm of the C joins the floor and lip, the upper arm joins the roof, and
   both join the rest of the side wall behind the apex (tested watertight, one

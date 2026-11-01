@@ -1565,6 +1565,8 @@ class CanDispenserConfig:
     stack: bool = True             # vertical stacking interface
     gridfinity_base: bool = False  # optional Gridfinity foot/socket base
     finger_cutout: bool = True     # finger windows in both side walls (front)
+    finger_depth: "float | None" = None  # notch apex x from the front edge,
+                                   # mm (None -> auto: at the lead can's centre)
     print_orientation: str = "on-end"  # "on-end" / "flat" export pose
 
     def __post_init__(self) -> None:
@@ -1683,10 +1685,25 @@ class CanDispenserConfig:
         # tiny can, where the lip + border eat the band).
         if notch.z_lo > notch.zc - 1e-9:
             raise ValueError(msg)
-        # Full height must reach past the lead can's centre (a very short
-        # shelf shortens the reach to keep a border to the segment end).
-        if notch.x_full < notch.xc + 1e-9:
-            raise ValueError(msg)
+        # The apex keeps a full border to the segment's back end (only an
+        # explicit --finger-depth can reach it; the lead can's centre is
+        # always well inside a segment that holds a can).
+        x_max = self.seg_length - b
+        if notch.x_apex > x_max + 1e-9:
+            raise ValueError(
+                f"--finger-depth {notch.x_apex:.1f} mm runs past the front "
+                f"piece (max {x_max:.1f} mm); lower --finger-depth or use "
+                "--no-finger-cutout"
+            )
+        # Full height must stay open far enough back for the fingers.
+        min_open = FINGER_MIN_OPEN * self.can_dia
+        if notch.x_full < min_open - 1e-9:
+            raise ValueError(
+                f"finger notch too shallow: {notch.x_full:.1f} mm full-height "
+                f"opening, needs >= {min_open:.1f} mm; set --finger-depth >= "
+                f"{min_open + notch.height / 2:.1f} mm or use "
+                "--no-finger-cutout"
+            )
         # The upper edge leaves a full border of side wall under the roof, so
         # the top rail stays tied to the side wall above the notch.
         if notch.z_hi > channel_top_z(self) - b + 1e-9:
@@ -1701,8 +1718,8 @@ class CanDispenserConfig:
             male, _female = pad_polygons(self, 0)
             if _polygon_gap(poly, male) < b - 1e-9:
                 raise ValueError(
-                    "finger cutout collides with the top dovetail pad; use "
-                    "--no-finger-cutout"
+                    "finger cutout collides with the top dovetail pad; "
+                    "lower --finger-depth or use --no-finger-cutout"
                 )
 
     # --- resolved clearance ------------------------------------------------
@@ -2004,12 +2021,13 @@ MIN_TOP_TAB = 2.0
 
 # Finger notch (open to the front edge of both side walls), as fractions of
 # the can diameter. See can-storage.md "Finger cutouts".
-#   FINGER_REACH  full-height notch runs this far past the lead can's centre
-#                 (finger margin) before the 45 deg apex; shortened to keep a
-#                 border to the segment's back end on a very short shelf
-#   FINGER_TOP    upper edge this far above the lead can's axis
-FINGER_REACH = 0.25
+#   FINGER_TOP       upper edge this far above the lead can's axis
+#   FINGER_MIN_OPEN  shortest full-height opening (front edge -> x_full) that
+#                    still lets fingers in; a shallower --finger-depth exits 2
+# By default the 45 deg apex tip ends at the lead can's centre (user feedback:
+# the opening should run < ~20% of a 16in front piece); --finger-depth moves it.
 FINGER_TOP = 0.35
+FINGER_MIN_OPEN = 0.15
 # The notch tool starts this far in front of x = 0 so it opens the front edge.
 FINGER_FRONT_OVERCUT = 1.0
 
@@ -2283,8 +2301,7 @@ class FingerNotch(NamedTuple):
     ``xc`` / ``zc`` is the nominal lead-can centre (one lane radius behind
     the lip, one lane radius over the floor). The notch is open from the
     front edge (x = 0) to ``x_full`` at full height ``z_lo .. z_hi``, then
-    closes in a 90 deg apex at ``(x_apex, z_mid)``. ``shortened`` is set
-    when the reach was cut back to keep a border to the segment end."""
+    closes in a 90 deg apex at ``(x_apex, z_mid)``."""
 
     xc: float
     zc: float
@@ -2292,7 +2309,6 @@ class FingerNotch(NamedTuple):
     x_apex: float
     z_lo: float
     z_hi: float
-    shortened: bool = False
 
     @property
     def z_mid(self) -> float:
@@ -2308,24 +2324,20 @@ def finger_notch(cfg: CanDispenserConfig) -> FingerNotch:
 
     Lower edge: one ``pattern_wall`` border over the front-lip top (so the
     lip, the single-piece wedge and the floor stay whole). Upper edge:
-    ``FINGER_TOP * can_dia`` above the lead can's axis. Full height runs
-    ``FINGER_REACH * can_dia`` past the can's centre, so fingers pinching the
-    can ends have room behind it; the back end is a 45 deg apex. On a very
-    short shelf the reach is cut back so the apex keeps a ``pattern_wall``
-    border to the segment end (the guard still needs full height past the
-    can's centre)."""
+    ``FINGER_TOP * can_dia`` above the lead can's axis. The back end is a
+    45 deg apex whose tip sits at ``cfg.finger_depth`` from the front edge,
+    or by default (``None``) at the lead can's centre, so the full-height
+    opening ends half the notch height in front of it. The guards reject an
+    apex without a ``pattern_wall`` border to the segment end and any notch
+    whose full-height opening is under ``FINGER_MIN_OPEN * can_dia``."""
     r_lane = cfg.lane_bore / 2.0
     xc = cfg.front_lip_base_x + r_lane
     zc = floor_top_z(cfg, 0.0, xc) + r_lane
     z_lo = floor_top_z(cfg, 0.0, 0.0) + cfg.front_lip_z + cfg.pattern_wall
     z_hi = zc + FINGER_TOP * cfg.can_dia
     half = (z_hi - z_lo) / 2.0
-    x_apex = xc + FINGER_REACH * cfg.can_dia + half
-    x_max = cfg.seg_length - cfg.pattern_wall
-    shortened = x_apex > x_max + 1e-9
-    if shortened:
-        x_apex = x_max
-    return FingerNotch(xc, zc, x_apex - half, x_apex, z_lo, z_hi, shortened)
+    x_apex = xc if cfg.finger_depth is None else cfg.finger_depth
+    return FingerNotch(xc, zc, x_apex - half, x_apex, z_lo, z_hi)
 
 
 def finger_notch_polygon(cfg: CanDispenserConfig) -> "list[tuple[float, float]]":
@@ -2733,7 +2745,7 @@ def _build_scaled(full: CanDispenserConfig, s: float) -> CanDispenserConfig:
         detent_depth=detent_depth,
     )
 
-    cfg = ScaledCanDispenserConfig(
+    base = dict(
         can_dia=can_dia,
         can_length=can_length,
         wall=wall,
@@ -2746,7 +2758,6 @@ def _build_scaled(full: CanDispenserConfig, s: float) -> CanDispenserConfig:
         joint=joint,
         stack=full.stack,
         gridfinity_base=full.gridfinity_base,
-        finger_cutout=full.finger_cutout,
         print_orientation=full.print_orientation,
         scale=s,
         layout=full,
@@ -2757,6 +2768,28 @@ def _build_scaled(full: CanDispenserConfig, s: float) -> CanDispenserConfig:
         pattern_web_mm=web,
         stack_inset_mm=stack_inset,
         top_pad_mm=top_pad,
+    )
+    # Finger depth: x S, clamped up so the full-height opening keeps
+    # FINGER_MIN_OPEN and down so the apex keeps its border to the segment
+    # end. The notch height needs the scaled geometry, so probe it first on a
+    # notch-free build (the final build re-runs every guard).
+    finger_depth = None
+    if full.finger_cutout and full.finger_depth is not None:
+        probe = ScaledCanDispenserConfig(**base, finger_cutout=False,
+                                         adjustments=())
+        half = finger_notch(probe).height / 2.0
+        finger_depth = clamp(
+            "finger depth", full.finger_depth * s,
+            half + FINGER_MIN_OPEN * can_dia, "FINGER_MIN_OPEN opening")
+        x_max = probe.seg_length - probe.pattern_wall
+        if finger_depth > x_max + 1e-9:
+            adj.append(f"finger depth {_mm(finger_depth)} -> {_mm(x_max)} mm "
+                       "(border to the segment end)")
+            finger_depth = x_max
+    cfg = ScaledCanDispenserConfig(
+        **base,
+        finger_cutout=full.finger_cutout,
+        finger_depth=finger_depth,
         adjustments=tuple(adj),
     )
 

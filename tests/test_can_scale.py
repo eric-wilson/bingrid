@@ -255,15 +255,9 @@ def test_scaled_hex_rib_meets_min_wall(app_mod, scale):
      ("--total-length", "16in", "--scale", "0.1")],
 )
 def test_every_segment_cuts_cells(app_mod, argv, pattern):
+    # (The finger notch ends at the lead can's centre, so even the ~20 mm
+    # x0.1 front piece keeps a full-border slot behind it.)
     cfg = _cfg(app_mod, *argv, "--side-pattern", pattern)
-    if argv[-1] == "0.1" and pattern == "slots":
-        # x0.1 slots: the open-front finger notch reaches past the lead can,
-        # leaving no full-border slot on the ~20 mm front piece -> the
-        # reported solid fallback; without the notch every piece cuts slots.
-        assert cfg.side_pattern == "solid"
-        assert cfg.adjustments[-1].startswith("side pattern slots -> solid")
-        cfg = _cfg(app_mod, *argv, "--side-pattern", pattern,
-                   "--no-finger-cutout")
     assert cfg.side_pattern == pattern
     counts = [side_pattern_cell_count(cfg, i)
               for i in range(cfg.segment_count)]
@@ -303,10 +297,14 @@ def test_tiny_single_piece_finger_notch_does_not_fit_x005(app_mod, tmp_path,
 
 
 def test_tiny_single_piece_slots_finger_notch_falls_back_to_solid(app_mod):
-    # With the finger notch (default) no slot keeps a full border at x0.06:
-    # the reported solid fallback, never a silent drop.
+    # The default (shallow) notch keeps a slot at x0.06; a deep
+    # --finger-depth leaves no slot a full border: the reported solid
+    # fallback, never a silent drop.
     cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.06",
                "--side-pattern", "slots")
+    assert cfg.side_pattern == "slots"
+    cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.06",
+               "--side-pattern", "slots", "--finger-depth", "70")
     assert cfg.side_pattern == "solid"
     assert cfg.adjustments[-1].startswith("side pattern slots -> solid")
 

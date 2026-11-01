@@ -12,7 +12,7 @@ import pytest
 
 from bingrid.config import (
     FINGER_FRONT_OVERCUT,
-    FINGER_REACH,
+    FINGER_MIN_OPEN,
     FINGER_TOP,
     MIN_PRINT_WALL,
     MIN_TOP_TAB,
@@ -236,28 +236,27 @@ def test_top_guards_skip_single_piece():
 
 @pytest.mark.parametrize(
     "dims,notch",
-    [(CHUNKY, (41.4, 45.25, 60.9, 82.27, 29.8, 72.55)),
-     (SODA, (35.4, 39.04, 51.9, 69.87, 26.2, 62.14))],
+    [(CHUNKY, (41.4, 45.25, 20.03, 41.4, 29.8, 72.55)),
+     (SODA, (35.4, 39.04, 17.43, 35.4, 26.2, 62.14))],
 )
 def test_finger_notch_numbers(dims, notch):
     d = CanDispenserConfig(**dims, total_length_mm=L16)
     n = finger_notch(d)
-    assert tuple(n)[:6] == pytest.approx(notch, abs=0.01)
-    assert not n.shortened
+    assert tuple(n) == pytest.approx(notch, abs=0.01)
     f0 = floor_top_z(d, 0.0, 0.0)
     assert n.xc == pytest.approx(d.front_lip_base_x + d.lane_bore / 2)
     assert n.zc == pytest.approx(floor_top_z(d, 0.0, n.xc) + d.lane_bore / 2)
     # Lower edge one border over the lip; upper edge FINGER_TOP*dia over the
-    # axis; full height FINGER_REACH*dia past the can centre; 45 deg apex.
+    # axis; 45 deg apex whose tip ends at the lead can's centre.
     assert n.z_lo == pytest.approx(f0 + d.front_lip_z + d.pattern_wall)
     assert n.z_hi == pytest.approx(n.zc + FINGER_TOP * d.can_dia)
-    assert n.x_full == pytest.approx(n.xc + FINGER_REACH * d.can_dia)
+    assert n.x_apex == pytest.approx(n.xc)
     assert n.x_apex - n.x_full == pytest.approx(n.height / 2)
     # About 0.5-0.6 dia tall, straddling the lead can's axis.
     assert 0.5 <= n.height / d.can_dia <= 0.6
     assert n.z_lo < n.zc < n.z_hi
-    # Reaches past the can centre by the margin: x >= wall + pitch/2 + margin.
-    assert n.x_full >= d.wall + d.lane_bore / 2 + 0.25 * d.can_dia - 1e-9
+    # The full-height opening still lets fingers in.
+    assert n.x_full >= FINGER_MIN_OPEN * d.can_dia
 
 
 def test_finger_notch_quarter_chunky(app_mod):
@@ -266,7 +265,7 @@ def test_finger_notch_quarter_chunky(app_mod):
     poly = finger_notch_polygon(cfg)
     xs, zs = [p[0] for p in poly], [p[1] for p in poly]
     assert (min(xs), max(xs)) == pytest.approx(
-        (-FINGER_FRONT_OVERCUT, 21.18), abs=0.01)
+        (-FINGER_FRONT_OVERCUT, 10.95), abs=0.01)
     assert (min(zs), max(zs)) == pytest.approx((8.65, 19.36), abs=0.01)
 
 
@@ -352,22 +351,81 @@ def test_finger_guard_axis_predicate():
     assert n.z_lo < n.zc
 
 
-def test_finger_notch_shortened_on_a_short_shelf(app_mod):
-    # A one-can shelf: the reach is cut back so the apex keeps a border to
-    # the back end, still full height past the can centre; reported.
+def test_finger_notch_fits_a_one_can_shelf():
+    # The shortest shelf (one can): the apex at the lead can's centre still
+    # keeps a full border to the back end.
     joint = CanJointConfig(connector=ConnectorConfig(
         enabled=True, width=14.0, depth=1.5, flare=0.2, clearance=0.20),
         cap=2.0)
     d = CanDispenserConfig(**SODA, count=1, joint=joint)
     n = finger_notch(d)
-    assert n.shortened
-    assert n.x_apex == pytest.approx(d.seg_length - d.pattern_wall)
-    assert n.x_apex - n.x_full == pytest.approx(n.height / 2)
-    assert n.x_full > n.xc
-    line = [ln for ln in _can().summary(d, []).splitlines()
-            if "finger cutouts" in ln][0]
-    assert line.endswith("notch open to the front edge, shortened to fit "
-                         "the shelf)")
+    assert n.x_apex == pytest.approx(n.xc)
+    assert n.x_apex <= d.seg_length - d.pattern_wall
+
+
+@pytest.mark.parametrize("argv", [
+    ("--type", "chunky", "--total-length", "16in"),
+    ("--type", "chunky", "--total-length", "16in", "--scale", "1/4"),
+    ("--total-length", "22in"),
+    ("--total-length", "200"),
+])
+def test_finger_notch_default_apex_at_lead_can_centre(app_mod, argv):
+    # User feedback: the opening ran ~40% back on a 16in front piece; by
+    # default the apex tip now ends at the lead can's centre (< ~20%).
+    cfg = _cfg(app_mod, *argv)
+    n = finger_notch(cfg)
+    assert n.x_apex == pytest.approx(n.xc, abs=0.1)
+    assert n.x_apex < 0.22 * cfg.seg_length
+    assert n.x_full >= FINGER_MIN_OPEN * cfg.can_dia
+
+
+def test_finger_depth_moves_the_apex(app_mod):
+    auto = finger_notch(_cfg(app_mod, "--type", "chunky", "--total-length",
+                             "16in"))
+    cfg = _cfg(app_mod, "--type", "chunky", "--total-length", "16in",
+               "--finger-depth", "60")
+    n = finger_notch(cfg)
+    assert cfg.finger_depth == 60.0
+    assert n.x_apex == pytest.approx(60.0)
+    assert n.x_full == pytest.approx(60.0 - n.height / 2)
+    # Height (and the 45 deg flanks) unchanged; only the depth moves.
+    assert (n.z_lo, n.z_hi) == pytest.approx((auto.z_lo, auto.z_hi))
+    # Under --scale the depth scales like every other dimension.
+    q = _cfg(app_mod, "--type", "chunky", "--total-length", "16in",
+             "--finger-depth", "60", "--scale", "1/4")
+    assert finger_notch(q).x_apex == pytest.approx(15.0)
+    assert not any("finger depth" in a for a in q.adjustments)
+
+
+def test_finger_depth_scaled_clamp_is_reported(app_mod):
+    # A depth that just passes at full size can fall under the opening
+    # minimum once the (clamped) lip / border thicken the scaled notch: it is
+    # raised to the minimum and reported, never silently dropped.
+    full = finger_notch(_cfg(app_mod, "--type", "chunky", "--total-length",
+                             "16in"))
+    depth = full.height / 2 + FINGER_MIN_OPEN * 78.0 + 0.01
+    q = _cfg(app_mod, "--type", "chunky", "--total-length", "16in",
+             "--finger-depth", f"{depth:.4f}", "--scale", "1/4")
+    n = finger_notch(q)
+    assert n.x_full == pytest.approx(FINGER_MIN_OPEN * q.can_dia)
+    assert any(a.startswith("finger depth ") and "FINGER_MIN_OPEN" in a
+               for a in q.adjustments)
+
+
+@pytest.mark.parametrize("depth,needle", [
+    ("25", "finger notch too shallow: 3.6 mm full-height opening, needs >= "
+           "11.7 mm; set --finger-depth >= 33.1 mm or use --no-finger-cutout"),
+    ("250", "--finger-depth 250.0 mm runs past the front piece (max 201.2 "
+            "mm); lower --finger-depth or use --no-finger-cutout"),
+])
+def test_finger_depth_out_of_range_exits_2(app_mod, tmp_path, capsys, depth,
+                                           needle):
+    rc = app_mod.main(["can", "--type", "chunky", "--total-length", "16in",
+                       "--finger-depth", depth, "--no-input",
+                       "--output-dir", str(tmp_path)])
+    assert rc == 2
+    assert f"error: {needle}" in capsys.readouterr().out
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("dims", [SODA, CHUNKY])
@@ -512,6 +570,11 @@ def test_new_flags_schema():
     assert fc.flag == "--no-finger-cutout"
     assert fc.bool_style.name == "NEGATIVE_OFF"
     assert fc.default is True
+    fd = opts["finger_depth"]
+    assert fd.flag == "--finger-depth"
+    assert fd.type.name == "FLOAT"
+    assert fd.default is None
+    assert fd.prompt_when == (("finger_cutout", True),)
     po = opts["print_orientation"]
     assert po.flag == "--print-orientation"
     assert po.type.name == "CHOICE"
@@ -550,7 +613,7 @@ def test_summary_on_end_split(app_mod):
                      paths=[Path("a.stl")])
     assert "joint: dovetail (snap-detent) + top dovetail" in lines[3]
     assert lines[4:] == [
-        "  finger cutouts: on (front piece, both side walls, 42.7 x 82.3 mm "
+        "  finger cutouts: on (front piece, both side walls, 42.7 x 41.4 mm "
         "notch open to the front edge)",
         "  top dovetail: 6 mm pad under the roof at each seam (no detent)",
         "  print orientation: on-end (rotated at export; built in use frame)",

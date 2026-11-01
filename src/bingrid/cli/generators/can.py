@@ -123,6 +123,13 @@ OPTIONS = (
         "can (on by default)",
     ),
     OptionSpec(
+        "finger_depth", "--finger-depth", OptionType.FLOAT,
+        "finger notch depth: apex tip distance from the front edge, mm at "
+        "full size (scales with --scale; default: auto, at the lead can's "
+        "centre)",
+        default=None, prompt_when=(("finger_cutout", True),),
+    ),
+    OptionSpec(
         "gridfinity_base", "--gridfinity-base", OptionType.BOOL,
         "add a Gridfinity foot base under the front segment (default: plain "
         "flat bottom)",
@@ -223,6 +230,7 @@ def build_config(args: Namespace) -> CanDispenserConfig:
         stack=args.stack,
         gridfinity_base=args.gridfinity_base,
         finger_cutout=getattr(args, "finger_cutout", True),
+        finger_depth=getattr(args, "finger_depth", None),
         print_orientation=getattr(args, "print_orientation", "on-end"),
     )
 
@@ -342,9 +350,7 @@ def _grip_lines(config: CanDispenserConfig) -> "list[str]":
         lines.append(
             f"  finger cutouts: on ({where}, both side walls, "
             f"{notch.height:.3g} x {notch.x_apex:.3g} mm notch open to the "
-            "front edge"
-            + (", shortened to fit the shelf" if notch.shortened else "")
-            + ")"
+            "front edge)"
         )
     else:
         lines.append("  finger cutouts: off")
