@@ -105,7 +105,8 @@ def test_top_pad_extra_single_piece_zero(app_mod):
     cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.25")
     assert cfg.segment_count == 1
     assert cfg.top_pad_extra == 0.0
-    assert cfg.shelf_height == pytest.approx(cfg.outer_height)
+    assert cfg.shelf_height == pytest.approx(
+        cfg.outer_height + cfg.front_opening_extra)
 
 
 @pytest.mark.parametrize("length,scale", [(L16, "1"), (L22, "1"),
@@ -236,8 +237,8 @@ def test_top_guards_skip_single_piece():
 
 @pytest.mark.parametrize(
     "dims,notch",
-    [(CHUNKY, (41.4, 45.25, 20.03, 41.4, 29.8, 72.55)),
-     (SODA, (35.4, 39.04, 17.43, 35.4, 26.2, 62.14))],
+    [(CHUNKY, (41.4, 45.25, 14.18, 41.4, 18.1, 72.55)),
+     (SODA, (35.4, 39.04, 12.48, 35.4, 16.3, 62.14))],
 )
 def test_finger_notch_numbers(dims, notch):
     d = CanDispenserConfig(**dims, total_length_mm=L16)
@@ -252,8 +253,9 @@ def test_finger_notch_numbers(dims, notch):
     assert n.z_hi == pytest.approx(n.zc + FINGER_TOP * d.can_dia)
     assert n.x_apex == pytest.approx(n.xc)
     assert n.x_apex - n.x_full == pytest.approx(n.height / 2)
-    # About 0.5-0.6 dia tall, straddling the lead can's axis.
-    assert 0.5 <= n.height / d.can_dia <= 0.6
+    # About 0.7 dia tall (the 0.15 lip lets it reach lower), straddling the
+    # lead can's axis.
+    assert 0.6 <= n.height / d.can_dia <= 0.75
     assert n.z_lo < n.zc < n.z_hi
     # The full-height opening still lets fingers in.
     assert n.x_full >= FINGER_MIN_OPEN * d.can_dia
@@ -266,7 +268,7 @@ def test_finger_notch_quarter_chunky(app_mod):
     xs, zs = [p[0] for p in poly], [p[1] for p in poly]
     assert (min(xs), max(xs)) == pytest.approx(
         (-FINGER_FRONT_OVERCUT, 10.95), abs=0.01)
-    assert (min(zs), max(zs)) == pytest.approx((8.65, 19.36), abs=0.01)
+    assert (min(zs), max(zs)) == pytest.approx((5.73, 19.36), abs=0.01)
 
 
 @pytest.mark.parametrize("dims", [SODA, CHUNKY])
@@ -413,8 +415,8 @@ def test_finger_depth_scaled_clamp_is_reported(app_mod):
 
 
 @pytest.mark.parametrize("depth,needle", [
-    ("25", "finger notch too shallow: 3.6 mm full-height opening, needs >= "
-           "11.7 mm; set --finger-depth >= 33.1 mm or use --no-finger-cutout"),
+    ("30", "finger notch too shallow: 2.8 mm full-height opening, needs >= "
+           "11.7 mm; set --finger-depth >= 38.9 mm or use --no-finger-cutout"),
     ("250", "--finger-depth 250.0 mm runs past the front piece (max 201.2 "
             "mm); lower --finger-depth or use --no-finger-cutout"),
 ])
@@ -613,7 +615,9 @@ def test_summary_on_end_split(app_mod):
                      paths=[Path("a.stl")])
     assert "joint: dovetail (snap-detent) + top dovetail" in lines[3]
     assert lines[4:] == [
-        "  finger cutouts: on (front piece, both side walls, 42.7 x 41.4 mm "
+        "  front opening 81.3 mm for a 78.4 mm can + clearance (lip 11.7 mm, "
+        "needs >= 79.4 mm to lift the can out)",
+        "  finger cutouts: on (front piece, both side walls, 54.4 x 41.4 mm "
         "notch open to the front edge)",
         "  top dovetail: 6 mm pad under the roof at each seam (no detent)",
         "  print orientation: on-end (rotated at export; built in use frame)",
@@ -627,8 +631,11 @@ def test_summary_on_end_split(app_mod):
 
 def test_summary_single_and_interior(app_mod):
     lines = _summary(app_mod, "--total-length", "200")
-    assert "    seg1of1: stands on its back wall (print bbox 82.2 x 119.8 x "\
+    assert "    seg1of1: stands on its back wall (print bbox 85.7 x 119.8 x "\
         "200.0 mm)" in lines
+    assert ("  front opening 67.4 mm for a 66.4 mm can + clearance (lip 9.9 "
+            "mm, needs >= 67.4 mm to lift the can out), shelf raised 3.52 mm "
+            "so the can lifts out over the lip") in lines
     assert not any("top dovetail:" in ln for ln in lines)
     assert not any("note:" in ln for ln in lines)
     lines = _summary(app_mod, "--total-length", "22in")
@@ -670,15 +677,18 @@ def test_scaled_summary_grip_lines_before_wrote(app_mod):
                      "--scale", "1/4", paths=[Path("a.stl")])
     i = lines.index("  clearances kept full-size: 0.40 mm (fit normal: lane, "
                     "dovetail, stack recess)")
-    assert lines[i + 1].startswith("  finger cutouts: on (front piece")
-    assert lines[i + 2] == (
+    assert lines[i + 1] == (
+        "  front opening 21.6 mm for a 19.9 mm can + clearance (lip 2.9 mm, "
+        "needs >= 20.9 mm to lift the can out)")
+    assert lines[i + 2].startswith("  finger cutouts: on (front piece")
+    assert lines[i + 3] == (
         "  top dovetail: 2.4 mm pad under the roof at each seam (no detent), "
         "shelf raised 0.72 mm to keep the lane clear")
-    assert lines[i + 3].startswith("  print orientation: on-end")
-    assert lines[i + 4] == (
+    assert lines[i + 4].startswith("  print orientation: on-end")
+    assert lines[i + 5] == (
         "    seg1of2: stands on its open front end, dovetail tabs up (print "
         "bbox 28.2 x 33.9 x 53.2 mm)")
-    assert lines[i + 5] == (
+    assert lines[i + 6] == (
         "    seg2of2: stands on its back wall (print bbox 28.2 x 33.9 x 50.8 "
         "mm)")
     assert lines[-1] == "  wrote a.stl"

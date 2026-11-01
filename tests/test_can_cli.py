@@ -266,7 +266,8 @@ def test_option_order_and_flags():
     dests = [o.dest for o in spec.options]
     assert dests == [
         "type", "can_dia", "can_length", "total_length", "count", "plate",
-        "plate_margin", "wall", "slope_deg", "fit", "side_pattern", "scale",
+        "plate_margin", "wall", "slope_deg", "fit", "side_pattern",
+            "lip_height", "scale",
         "stack", "finger_cutout", "finger_depth", "gridfinity_base",
         "print_orientation", "test_can", "output_dir", "name",
     ]

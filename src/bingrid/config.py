@@ -1379,14 +1379,22 @@ MM_PER_INCH = 25.4
 
 # Front-lip height rule (see docs/features/can-storage.md "Front lip / stop").
 # ``front_lip_z = clamp(can_dia * LIP_FRACTION, LIP_MIN, can_dia * LIP_MAX_FRACTION)``.
-# LIP_FRACTION is a tuned comfort default (30 % of the can diameter), NOT a
-# geometric derivation; LIP_MIN keeps a small can's lip printable/functional;
-# LIP_MAX_FRACTION caps the lip at the can radius so it retains without trapping
-# (above the radius you could not lift the can out). Named so a reader can tell
-# them from arbitrary magic numbers.
-LIP_FRACTION = 0.30
+# LIP_FRACTION is 15 % of the can diameter (0.3 x the radius): a resting can
+# only climbs a lip of height h once the floor slope passes
+# arccos(1 - h / r) ~= 45 deg, far above the 2 deg default and the 30 deg max
+# slope, so it still retains; it was 0.30, which (with the roof) left less
+# than a can diameter of opening over the lip, so the can could not be lifted
+# out (the user's 1/4-scale test-can print). LIP_MIN keeps a small can's lip
+# printable/functional; LIP_MAX_FRACTION caps the lip at the can radius.
+# Named so a reader can tell them from arbitrary magic numbers.
+LIP_FRACTION = 0.15
 LIP_MIN = 6.0
 LIP_MAX_FRACTION = 0.5
+# The front opening (lip top -> lowest solid above it) must clear the can plus
+# its fit clearance by at least this much, mm, at any --scale (not scaled), so
+# a can lifts over the lip and slides out the front. The shelf auto-grows by
+# the shortfall otherwise. See can-storage.md "Front opening".
+FRONT_OPENING_MARGIN = 1.0
 
 # Stack registration lip height cap, mm: ``stack_lip = min(STACK_LIP_MAX, wall)``.
 STACK_LIP_MAX = 3.0
@@ -1569,11 +1577,22 @@ class CanDispenserConfig:
                                    # mm (None -> auto: at the lead can's centre)
     print_orientation: str = "on-end"  # "on-end" / "flat" export pose
     test_can: bool = False         # also export a solid test-can cylinder
+    lip_height: "float | None" = None  # front lip height, mm (None -> auto:
+                                   # the LIP_FRACTION rule)
 
     def __post_init__(self) -> None:
         for name in ("can_dia", "can_length", "wall"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
+        if self.lip_height is not None:
+            if not self.lip_height > 0:
+                raise ValueError("--lip-height must be positive")
+            radius = self.can_dia / 2.0
+            if self.lip_height >= radius - 1e-9:
+                raise ValueError(
+                    f"--lip-height {self.lip_height:g} mm must be below the "
+                    f"can radius ({radius:g} mm); a taller lip traps the can"
+                )
         # A gravity dispenser REQUIRES a positive slope so cans roll; a flat
         # (0 deg) or near-vertical floor is out of scope -> open interval.
         if not (0 < self.slope_deg < 30):
@@ -1651,6 +1670,12 @@ class CanDispenserConfig:
         ):
             raise ValueError(
                 "slope too shallow for the dovetail joint; raise --slope-deg"
+            )
+        # Hard invariant (holds by construction: shelf_height grows by
+        # front_opening_extra): the can lifts over the lip and slides out.
+        if self.front_opening_z < self.front_opening_required - 1e-9:
+            raise ValueError(
+                "front opening is smaller than the can; lower --lip-height"
             )
         self._check_extras()
 
@@ -1829,11 +1854,70 @@ class CanDispenserConfig:
         have extra headroom. Equals ``outer_height`` for a single piece.
 
         A split shelf also adds :attr:`top_pad_extra` (0 unless the top
-        dovetail pad would otherwise reach into the lane envelope)."""
+        dovetail pad would otherwise reach into the lane envelope), and any
+        shelf adds :attr:`front_opening_extra` (0 unless the opening over the
+        front lip would be smaller than the can + clearance + margin)."""
+        return self._shelf_height_base + self.front_opening_extra
+
+    @property
+    def _shelf_height_base(self) -> float:
+        """Shelf height before the front-opening auto-grow, mm."""
         return (
             self.outer_height
             + (self.segment_count - 1) * self.slope_rise_x
             + self.top_pad_extra
+        )
+
+    # --- front opening (lift the can over the lip, slide it out) ------------
+
+    @property
+    def front_opening_required(self) -> float:
+        """Smallest allowed front opening, mm = can_dia + clearance +
+        FRONT_OPENING_MARGIN (can_dia is already x S on a scaled config; the
+        clearance and the margin stay full-size)."""
+        return self.can_dia + self.clearance + FRONT_OPENING_MARGIN
+
+    def _front_overhead_drop(self) -> float:
+        """How far the lowest solid over the front can path hangs below the
+        roof underside, mm. The lifted lead can spans x in [0,
+        front_lip_base_x + lane_bore] of the front piece; only the front
+        piece's male top-dovetail pad (back seam, split shelves) could reach
+        that range on a very short piece. Height-independent (the pad hangs a
+        fixed ``top_pad`` under the roof), so the auto-grow can use it."""
+        if self.segment_count <= 1:
+            return 0.0
+        x_end = self.front_lip_base_x + self.lane_bore
+        flat_x0 = self.seg_length - self.joint.cap
+        if x_end >= flat_x0:
+            return self.top_pad
+        # 45 deg chamfer from (flat_x0, pad bottom) up into the roof.
+        return max(0.0, self.top_pad - (flat_x0 - x_end))
+
+    def _front_opening(self, shelf_height: float) -> float:
+        lowest = (self.bottom_z + shelf_height - self.top_rail
+                  - self._front_overhead_drop())
+        lip_top = floor_top_z(self, 0.0, 0.0) + self.front_lip_z
+        return lowest - lip_top
+
+    @property
+    def front_opening_z(self) -> float:
+        """Vertical clear gap at the front opening, mm: from the front-lip
+        top (on the front piece / single piece) up to the lowest solid above
+        the can's way out (the roof underside, or a top pad that reaches the
+        front range). The lead can is lifted over the lip and slid out the
+        front through this gap, so it is always >= front_opening_required."""
+        return self._front_opening(self.shelf_height)
+
+    @property
+    def front_opening_extra(self) -> float:
+        """Shelf-height auto-grow, mm: exactly the shortfall of the front
+        opening against :attr:`front_opening_required` (0 when it already
+        fits). Every segment shares shelf_height, so a split shelf grows
+        together and still stacks."""
+        return max(
+            0.0,
+            self.front_opening_required
+            - self._front_opening(self._shelf_height_base),
         )
 
     # --- top dovetail (split shelves) --------------------------------------
@@ -1870,9 +1954,12 @@ class CanDispenserConfig:
 
     @property
     def front_lip_z(self) -> float:
-        """Front retaining lip height (Z), mm = clamp(can_dia * LIP_FRACTION,
-        LIP_MIN, can_dia * LIP_MAX_FRACTION). Capped at the can radius so the
-        lip retains the lead can without trapping it."""
+        """Front retaining lip height (Z), mm = ``lip_height`` when given
+        (--lip-height), else clamp(can_dia * LIP_FRACTION, LIP_MIN,
+        can_dia * LIP_MAX_FRACTION). Capped at the can radius so the lip
+        retains the lead can without trapping it."""
+        if self.lip_height is not None:
+            return self.lip_height
         return min(
             max(self.can_dia * LIP_FRACTION, LIP_MIN),
             self.can_dia * LIP_MAX_FRACTION,

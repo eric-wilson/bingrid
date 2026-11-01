@@ -102,6 +102,13 @@ OPTIONS = (
         default="hex", choices=("hex", "slots", "solid"),
     ),
     OptionSpec(
+        "lip_height", "--lip-height", OptionType.FLOAT,
+        "front lip height, mm at full size (scales with --scale); must be "
+        "below the can radius; the shelf grows if the can could not lift "
+        "out over it (default: auto, 0.15 x the can diameter, min 6 mm)",
+        default=None,
+    ),
+    OptionSpec(
         "scale", "--scale", OptionType.STR,
         "working-miniature scale, 0 < S <= 1 (e.g. 0.25 or 1/4); layout stays "
         "full-size (default: 1)",
@@ -243,6 +250,7 @@ def build_config(args: Namespace) -> CanDispenserConfig:
         finger_depth=getattr(args, "finger_depth", None),
         print_orientation=getattr(args, "print_orientation", "on-end"),
         test_can=getattr(args, "test_can", False),
+        lip_height=getattr(args, "lip_height", None),
     )
 
     # 6. --scale: derive the working-miniature geometry config (identity at 1).
@@ -361,7 +369,18 @@ def _grip_lines(config: CanDispenserConfig) -> "list[str]":
     """Summary lines for the finger cutouts, the top dovetail and the print
     orientation (shared by the full-size and the scaled summary)."""
     n = config.segment_count
-    lines = []
+    can_fit = config.can_dia + config.clearance
+    line = (
+        f"  front opening {config.front_opening_z:.1f} mm for a "
+        f"{can_fit:.1f} mm can + clearance (lip {config.front_lip_z:.1f} mm, "
+        f"needs >= {config.front_opening_required:.1f} mm to lift the can out)"
+    )
+    if config.front_opening_extra > 0:
+        line += (
+            f", shelf raised {config.front_opening_extra:.2f} mm so the can "
+            "lifts out over the lip"
+        )
+    lines = [line]
     if config.finger_cutout:
         notch = finger_notch(config)
         where = "front piece" if n > 1 else "front end"

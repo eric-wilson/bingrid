@@ -124,13 +124,18 @@ def test_outer_height_soda_16in_worked(config_mod):
 def test_shelf_height_default_slope_worked(config_mod, length, shelf):
     # Default 2 deg soda, equal-height split: shelf_height = floor_slab +
     # lane_bore + top_rail + total_length * tan(slope) = 73.2 + L * tan(2 deg)
-    # (floor_slab = wall + 2.4 mm stack recess). The built part adds the 2 mm
-    # stack lip on top: 82.2 / 89.4 / 94.7 mm.
+    # (floor_slab = wall + 2.4 mm stack recess), plus the front-opening
+    # auto-grow (only the 200 mm single piece needs it: 3.52 mm -> 83.7 mm).
+    # The built part adds the 2 mm stack lip on top.
     d = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm(length))
-    assert d.shelf_height == pytest.approx(shelf, abs=0.05)
-    assert d.shelf_height == pytest.approx(
+    assert d._shelf_height_base == pytest.approx(shelf, abs=0.05)
+    assert d._shelf_height_base == pytest.approx(
         73.2 + d.total_length * math.tan(math.radians(2.0))
     )
+    assert d.shelf_height == pytest.approx(
+        d._shelf_height_base + d.front_opening_extra)
+    grow = 3.52 if length == "200" else 0.0
+    assert d.front_opening_extra == pytest.approx(grow, abs=0.01)
 
 
 def test_shelf_height_flat_top_worked(config_mod):
@@ -151,15 +156,19 @@ def test_shelf_height_flat_top_worked(config_mod):
 
 
 def test_shelf_height_single_piece_equals_outer_height(config_mod):
+    # ...plus the front-opening auto-grow (3.52 mm on the 200 mm soda).
     d = _dispenser(config_mod, total_length_mm=200.0)
     assert d.segment_count == 1
-    assert d.shelf_height == pytest.approx(d.outer_height)
+    assert d.shelf_height == pytest.approx(
+        d.outer_height + d.front_opening_extra)
 
 
 def test_guard_too_tall_checks_shelf_height(config_mod):
     # Per-segment outer_height fits usable_min, but the shared flat-top
     # shelf_height of a long split shelf does not -> the height guard fires.
-    kw = dict(can_dia=120.0, can_length=60.0, slope_deg=20.0)
+    # (No finger notch: at 20 deg its full-height opening is too shallow.)
+    kw = dict(can_dia=120.0, can_length=60.0, slope_deg=20.0,
+              finger_cutout=False)
     probe = _dispenser(config_mod, total_length_mm=236.0, **kw)
     assert probe.shelf_height < 236.0
     with pytest.raises(ValueError, match="dispenser too tall for the plate"):
@@ -170,7 +179,8 @@ def test_guard_too_tall_checks_shelf_height(config_mod):
 
 def test_steeper_slope_raises_outer_height(config_mod):
     shallow = _dispenser(config_mod, total_length_mm=406.4, slope_deg=5.0)
-    steep = _dispenser(config_mod, total_length_mm=406.4, slope_deg=15.0)
+    steep = _dispenser(config_mod, total_length_mm=406.4, slope_deg=15.0,
+                       finger_cutout=False)
     assert steep.outer_height > shallow.outer_height
 
 
@@ -380,15 +390,15 @@ def test_reserve_once(config_mod, length):
 # --- front lip height rule -------------------------------------------------
 
 def test_front_lip_small_can_hits_floor(config_mod):
-    # dia 18 -> 18*0.30 = 5.4 < 6.0 -> clamped up to LIP_MIN (6.0).
+    # dia 18 -> 18*0.15 = 2.7 < 6.0 -> clamped up to LIP_MIN (6.0).
     d = _dispenser(config_mod, can_dia=18.0, can_length=60.0, total_length_mm=200.0)
     assert d.front_lip_z == pytest.approx(6.0)
 
 
 def test_front_lip_mid_can_under_cap(config_mod):
-    # soda dia 66 -> 66*0.30 = 19.8, under the 33.0 cap.
+    # soda dia 66 -> 66*0.15 = 9.9, under the 33.0 cap.
     d = _dispenser(config_mod, total_length_mm=406.4)
-    assert d.front_lip_z == pytest.approx(19.8)
+    assert d.front_lip_z == pytest.approx(9.9)
     assert d.front_lip_z < 66.0 * 0.5
 
 
