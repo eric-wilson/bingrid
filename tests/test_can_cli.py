@@ -268,7 +268,7 @@ def test_option_order_and_flags():
         "type", "can_dia", "can_length", "total_length", "count", "plate",
         "plate_margin", "wall", "slope_deg", "fit", "side_pattern", "scale",
         "stack", "finger_cutout", "finger_depth", "gridfinity_base",
-        "print_orientation", "output_dir", "name",
+        "print_orientation", "test_can", "output_dir", "name",
     ]
     assert _opt(spec, "type").choices[-1] == "custom"
     assert _opt(spec, "type").default == "soda"

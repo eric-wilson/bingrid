@@ -800,6 +800,7 @@ raw-dims flags, so precheck/build_config never inspect raw argv.
 | 12b | `finger_depth` | `--finger-depth` | FLOAT | `None` (auto) | — | `(("finger_cutout",True),)` | finger notch depth: apex tip distance from the front edge, mm at full size (scales with `--scale`; default: at the lead can's centre) |
 | 13 | `gridfinity_base` | `--gridfinity-base` | BOOL | `False` | `POSITIVE_ON` | — | add a Gridfinity foot base under a flat pad (default: plain sloped floor) |
 | 13a | `print_orientation` | `--print-orientation` | CHOICE | `on-end` | `("on-end","flat")` | — | export pose: `on-end` (front/interior pieces on their front end, back/single piece on its back wall) or `flat` (floor down) |
+| 13b | `test_can` | `--test-can` | BOOL | `False` | `POSITIVE_ON` | — | also export a solid test can (exactly the can at `--scale`, prints upright) for prototype testing (see "Test can (`--test-can`)") |
 | 14 | `output_dir` | `--output-dir` | PATH | `Path(".output")` | — | — | directory for STL/STEP output |
 | 15 | `name` | `--name` | STR | `None` | — | — | base file name (default: derived from config) |
 
@@ -1265,6 +1266,35 @@ on its back wall. Retention height is unchanged; the static escape force drops
 from ≈ 2.3 mg (vertical lip corner) to ≈ 1 mg (45° face), still far above the
 ≈ 0.035 mg-per-can queue push on a 2° floor. The wedge is a pattern keepout
 too, so no full-width pattern tool tunnels through it.
+
+### Test can (`--test-can`)
+
+`--test-can` (off by default) also exports one solid dummy can,
+`<base>_testcan.stl` + `.step` (e.g. `can_chunky_406mm_scale0.25_testcan.stl`),
+so a prototype, especially a `--scale` miniature, can be tested with cans that
+match it.
+
+- **Exact scale, no clamp, no clearance.** The test can is `can_dia × S` by
+  `can_length × S` (`can_test_dims`), exactly the can the lane was sized for.
+  No printable minimum applies and no clearance is added: the lane already
+  carries the full-size fit clearance, so the test can fits the miniature the
+  way a real can fits the real shelf. 16in chunky at 1/4: 19.5 × 31.5 mm. At
+  `S = 1` it is a full-size dummy can.
+- **Prints upright.** It is exported standing on an end (axis +Z, min Z = 0,
+  centered in XY) whatever `--print-orientation` says. Lying down would leave a
+  flat spot on the rolling surface; upright, every layer is a true circle.
+- **Chamfered ends.** Both end edges get a 45° chamfer of `TEST_CAN_CHAMFER =
+  0.5` mm at any scale, kept under `TEST_CAN_CHAMFER_MAX_FRACTION = 0.1` of the
+  diameter, so a first-layer elephant's foot cannot form a ridge that catches
+  while rolling.
+- **Solid body; set the weight in the slicer.** 40-100 % infill gives a
+  realistic rolling weight. The summary reports the dims and how many to print
+  to fill the lane (the lane hold count, `lane holds N test cans` on a scaled
+  build, the capacity at full size):
+
+```
+  test can: dia 19.5 x len 31.5 mm (prints upright; print 5 to fill the lane, use 40-100% infill for realistic weight)
+```
 
 ## Test plan (self-contained; no sample files)
 

@@ -1568,6 +1568,7 @@ class CanDispenserConfig:
     finger_depth: "float | None" = None  # notch apex x from the front edge,
                                    # mm (None -> auto: at the lead can's centre)
     print_orientation: str = "on-end"  # "on-end" / "flat" export pose
+    test_can: bool = False         # also export a solid test-can cylinder
 
     def __post_init__(self) -> None:
         for name in ("can_dia", "can_length", "wall"):
@@ -2030,6 +2031,12 @@ FINGER_TOP = 0.35
 FINGER_MIN_OPEN = 0.15
 # The notch tool starts this far in front of x = 0 so it opens the front edge.
 FINGER_FRONT_OVERCUT = 1.0
+# Test can (--test-can): both end edges chamfered this much at any scale so a
+# first-layer elephant's foot does not leave a ridge that catches when rolling;
+# capped below TEST_CAN_CHAMFER_MAX_FRACTION x the diameter. See can-storage.md
+# "Test can (--test-can)".
+TEST_CAN_CHAMFER = 0.5
+TEST_CAN_CHAMFER_MAX_FRACTION = 0.1
 
 _SCALE_DECIMAL_RE = re.compile(r"^\d*\.?\d+$")
 _SCALE_FRACTION_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)$")
@@ -2338,6 +2345,28 @@ def finger_notch(cfg: CanDispenserConfig) -> FingerNotch:
     half = (z_hi - z_lo) / 2.0
     x_apex = xc if cfg.finger_depth is None else cfg.finger_depth
     return FingerNotch(xc, zc, x_apex - half, x_apex, z_lo, z_hi)
+
+
+class CanTestDims(NamedTuple):
+    """The printable test can (``--test-can``), mm: exactly the (scaled) can,
+    plus the end-edge chamfer."""
+
+    dia: float
+    length: float
+    chamfer: float
+
+
+def can_test_dims(cfg: CanDispenserConfig) -> CanTestDims:
+    """The test can for ``cfg``: ``can_dia`` x ``can_length`` exactly as the
+    lane was sized for (already x S on a scaled config). No printable-minimum
+    clamp and no clearance: the lane carries the full-size fit clearance, so
+    the test can fits the miniature like a real can fits the real shelf. The
+    chamfer is ``TEST_CAN_CHAMFER``, kept under
+    ``TEST_CAN_CHAMFER_MAX_FRACTION`` of the diameter."""
+    chamfer = min(TEST_CAN_CHAMFER,
+                  0.99 * TEST_CAN_CHAMFER_MAX_FRACTION * cfg.can_dia)
+    return CanTestDims(cfg.can_dia, cfg.can_length, chamfer)
+
 
 
 def finger_notch_polygon(cfg: CanDispenserConfig) -> "list[tuple[float, float]]":
@@ -2759,6 +2788,7 @@ def _build_scaled(full: CanDispenserConfig, s: float) -> CanDispenserConfig:
         stack=full.stack,
         gridfinity_base=full.gridfinity_base,
         print_orientation=full.print_orientation,
+        test_can=full.test_can,
         scale=s,
         layout=full,
         front_lip_mm=front_lip,

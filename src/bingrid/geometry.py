@@ -31,6 +31,7 @@ from .config import (
     PATTERN_WALL,
     STACK_INSET,
     Plane,
+    can_test_dims,
     channel_top_z,
     finger_notch_polygon,
     floor_top_z,
@@ -2143,3 +2144,16 @@ class CanDispenser:
         for feature in self.features:
             model = feature.apply(model, self.config, segment)
         return model
+
+    def build_test_can(self) -> cq.Workplane:
+        """The solid test can (``--test-can``) in its PRINT pose: standing
+        upright (axis +Z, min z = 0, centred in XY) so it prints truly round,
+        with both end edges chamfered (see :func:`can_test_dims`)."""
+        dims = can_test_dims(self.config)
+        return (
+            cq.Workplane("XY")
+            .circle(dims.dia / 2.0)
+            .extrude(dims.length)
+            .edges("%CIRCLE")
+            .chamfer(dims.chamfer)
+        )

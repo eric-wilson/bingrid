@@ -165,6 +165,13 @@ class ModelExporter:
         """
         return f"{base}_seg{index + 1}of{count}"
 
+    def can_test_can_name(self, base: str) -> str:
+        """Test-can name (``--test-can``): ``<base>_testcan``.
+
+        e.g. ``can_chunky_406mm_scale0.25`` -> ``can_chunky_406mm_scale0.25_testcan``.
+        """
+        return f"{base}_testcan"
+
     def can_print_orient(self, model: cq.Workplane, pose) -> cq.Workplane:
         """Rotate a use-frame can segment into its print pose (export only).
 

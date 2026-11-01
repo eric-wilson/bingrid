@@ -33,6 +33,7 @@ from ...config import (
     ConnectorConfig,
     PlateConfig,
     can_print_pose,
+    can_test_dims,
     finger_notch,
     parse_length_mm,
     parse_scale,
@@ -145,6 +146,15 @@ OPTIONS = (
         default="on-end", choices=("on-end", "flat"),
     ),
     OptionSpec(
+        "test_can", "--test-can", OptionType.BOOL,
+        "also export a solid test can (exactly the can at --scale, prints "
+        "upright) for prototype testing",
+        default=False, bool_style=BoolStyle.POSITIVE_ON,
+        prompt_label="Test can STL",
+        prompt_help="also export a solid test can sized exactly like the "
+        "(scaled) can, for prototype testing (default: off)",
+    ),
+    OptionSpec(
         "output_dir", "--output-dir", OptionType.PATH,
         "directory for STL/STEP output (default: .output)",
         default=Path(".output"),
@@ -232,6 +242,7 @@ def build_config(args: Namespace) -> CanDispenserConfig:
         finger_cutout=getattr(args, "finger_cutout", True),
         finger_depth=getattr(args, "finger_depth", None),
         print_orientation=getattr(args, "print_orientation", "on-end"),
+        test_can=getattr(args, "test_can", False),
     )
 
     # 6. --scale: derive the working-miniature geometry config (identity at 1).
@@ -336,6 +347,13 @@ def build_and_export(
         )
         seg_name = exporter.can_segment_name(base, seg.index, seg.count)
         paths += exporter.export(model, config, name=seg_name)
+    if config.test_can:
+        # Built directly in its print pose (upright); --print-orientation
+        # does not apply to the test can.
+        paths += exporter.export(
+            builder.build_test_can(), config,
+            name=exporter.can_test_can_name(base),
+        )
     return paths
 
 
@@ -398,6 +416,13 @@ def _grip_lines(config: CanDispenserConfig) -> "list[str]":
                 f"  note: slots print as ~{tallest:.0f} mm bridges on end; hex "
                 "(default) prints cleaner"
             )
+    if config.test_can:
+        dims = can_test_dims(config)
+        lines.append(
+            f"  test can: dia {dims.dia:.1f} x len {dims.length:.1f} mm "
+            f"(prints upright; print {config.capacity} to fill the lane, use "
+            "40-100% infill for realistic weight)"
+        )
     return lines
 
 
