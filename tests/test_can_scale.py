@@ -232,7 +232,7 @@ def test_front_lip_capped_at_can_radius_reported(app_mod):
     cfg = _cfg(app_mod, "--total-length", "200", "--scale", "0.04",
                "--no-finger-cutout")
     assert cfg.front_lip_z == pytest.approx(cfg.can_dia / 2.0)
-    assert ("front lip 0.4 -> 1.32 mm (MIN_FRONT_LIP 1.5, capped at can "
+    assert ("front lip 0.53 -> 1.32 mm (MIN_FRONT_LIP 1.5, capped at can "
             "radius)") in cfg.adjustments
 
 

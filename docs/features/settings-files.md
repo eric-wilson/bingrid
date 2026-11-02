@@ -193,7 +193,7 @@ drives `--help` and the interactive prompts:
   "flag": "--lip-height",
   "type": "number",
   "default": null,
-  "auto": "auto, 0.15 x the can diameter, min 6 mm",
+  "auto": "auto, 0.20 x the can diameter, min 6 mm",
   "units": "mm",
   "help": "front lip height, mm at full size ..."
 }

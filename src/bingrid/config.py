@@ -1379,15 +1379,18 @@ MM_PER_INCH = 25.4
 
 # Front-lip height rule (see docs/features/can-storage.md "Front lip / stop").
 # ``front_lip_z = clamp(can_dia * LIP_FRACTION, LIP_MIN, can_dia * LIP_MAX_FRACTION)``.
-# LIP_FRACTION is 15 % of the can diameter (0.3 x the radius): a resting can
+# LIP_FRACTION is 20 % of the can diameter (0.4 x the radius): a resting can
 # only climbs a lip of height h once the floor slope passes
-# arccos(1 - h / r) ~= 45 deg, far above the 3 deg default and the 30 deg max
-# slope, so it still retains; it was 0.30, which (with the roof) left less
-# than a can diameter of opening over the lip, so the can could not be lifted
-# out (the user's 1/4-scale test-can print). LIP_MIN keeps a small can's lip
-# printable/functional; LIP_MAX_FRACTION caps the lip at the can radius.
-# Named so a reader can tell them from arbitrary magic numbers.
-LIP_FRACTION = 0.15
+# arccos(1 - h / r) = arccos(0.6) ~= 53 deg, far above the 3 deg default and
+# the 30 deg max slope, so it retains. It was 0.30, which (with the roof) left
+# less than a can diameter of opening over the lip, so the can could not be
+# lifted out (the user's 1/4-scale test-can print); then 0.15 (~45 deg), which
+# with the taller shelf let the test can roll out too easily, so it was raised
+# to 0.20 (user-approved). The front-opening invariant below still grows the
+# shelf if the taller lip would leave too small an opening. LIP_MIN keeps a
+# small can's lip printable/functional; LIP_MAX_FRACTION caps the lip at the
+# can radius. Named so a reader can tell them from arbitrary magic numbers.
+LIP_FRACTION = 0.20
 LIP_MIN = 6.0
 LIP_MAX_FRACTION = 0.5
 # The front opening (lip top -> lowest solid above it) must clear the can plus

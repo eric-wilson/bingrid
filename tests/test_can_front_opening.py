@@ -3,7 +3,7 @@
 The user's 1/4-scale 16in chunky print with the ``--test-can`` cylinder
 showed the can could not pass the front: the gap from the front-lip top to
 the roof underside was smaller than the can. These pure-config tests pin the
-fix: the ``LIP_FRACTION = 0.15`` rule, the ``front_opening_z >= can_dia +
+fix: the ``LIP_FRACTION = 0.20`` rule, the ``front_opening_z >= can_dia +
 clearance + lane_padding + FRONT_OPENING_MARGIN`` invariant with the shelf
 auto-grow, and ``--lip-height``. Measures only our own configs; never reads ``samples/``.
 """
@@ -40,12 +40,13 @@ def _lip_top(cfg):
 
 
 def test_lip_fraction_and_retention_physics():
-    assert LIP_FRACTION == 0.15
-    # A can resting against a lip of height h = 0.15 dia = 0.3 r only climbs
-    # it once the slope passes arccos(1 - h / r) ~= 45 deg: far above the
-    # 3 deg default and the 30 deg max slope, so the lower lip still retains.
+    assert LIP_FRACTION == 0.20
+    # A can resting against a lip of height h = 0.20 dia = 0.4 r only climbs
+    # it once the slope passes arccos(1 - h / r) = arccos(0.6) ~= 53 deg: far
+    # above the 3 deg default and the 30 deg max slope (it was ~45 deg at the
+    # previous 0.15), so the lip retains.
     climb = math.degrees(math.acos(1 - 2 * LIP_FRACTION))
-    assert climb == pytest.approx(45.6, abs=0.1)
+    assert climb == pytest.approx(53.1, abs=0.1)
     assert climb > 30
 
 
@@ -88,8 +89,8 @@ def test_front_opening_invariant_sweep(app_mod, name, length, scale):
 
 
 @pytest.mark.parametrize("length,scale,lip,opening,grow,height", [
-    ("16in", "1", 11.7, 89.90, 0.0, 108.00),
-    ("16in", "1/4", 2.925, 23.08, 0.0, 28.80),
+    ("16in", "1", 15.6, 86.00, 0.0, 108.00),
+    ("16in", "1/4", 3.9, 22.10, 0.0, 28.80),
 ])
 def test_front_opening_chunky_numbers(app_mod, length, scale, lip, opening,
                                       grow, height):
@@ -104,10 +105,10 @@ def test_front_opening_chunky_numbers(app_mod, length, scale, lip, opening,
 def test_soda_single_piece_auto_grows(app_mod):
     cfg = _cfg(app_mod, "--type", "soda", "--total-length", "200")
     assert cfg.segment_count == 1
-    assert cfg.front_lip_z == pytest.approx(9.9)
-    assert cfg.front_opening_extra == pytest.approx(0.02, abs=0.01)
+    assert cfg.front_lip_z == pytest.approx(13.2)
+    assert cfg.front_opening_extra == pytest.approx(3.32, abs=0.01)
     assert cfg.front_opening_z == pytest.approx(66.0 + 0.4 + 1.5 + 1.0)
-    assert cfg.shelf_height == pytest.approx(85.20, abs=0.01)
+    assert cfg.shelf_height == pytest.approx(88.50, abs=0.01)
 
 
 def test_old_lip_fraction_reproduces_the_bug(app_mod):

@@ -99,8 +99,11 @@ def test_top_pad_extra_raises_quarter_scale_shelf(app_mod, argv, extra):
     assert cfg.top_pad_extra == pytest.approx(
         cfg.top_pad + cfg.joint.cap * tan - cfg.slope_rise_x
     )
+    # Plus any front-opening auto-grow (the 0.20 lip grows the 2 deg 16in
+    # chunky miniature by its exact shortfall).
     assert cfg.shelf_height == pytest.approx(
-        cfg.outer_height + (cfg.segment_count - 1) * cfg.slope_rise_x + extra,
+        cfg.outer_height + (cfg.segment_count - 1) * cfg.slope_rise_x + extra
+        + cfg.front_opening_extra,
         abs=1e-3,
     )
 
@@ -241,8 +244,8 @@ def test_top_guards_skip_single_piece():
 
 @pytest.mark.parametrize(
     "dims,notch",
-    [(CHUNKY, (42.15, 46.76, 14.17, 42.15, 18.1, 74.06)),
-     (SODA, (36.15, 40.44, 12.53, 36.15, 16.3, 63.54))],
+    [(CHUNKY, (42.15, 46.76, 16.12, 42.15, 22.0, 74.06)),
+     (SODA, (36.15, 40.44, 14.18, 36.15, 19.6, 63.54))],
 )
 def test_finger_notch_numbers(dims, notch):
     d = CanDispenserConfig(**dims, total_length_mm=L16)
@@ -257,8 +260,8 @@ def test_finger_notch_numbers(dims, notch):
     assert n.z_hi == pytest.approx(n.zc + FINGER_TOP * d.can_dia)
     assert n.x_apex == pytest.approx(n.xc)
     assert n.x_apex - n.x_full == pytest.approx(n.height / 2)
-    # About 0.7 dia tall (the 0.15 lip lets it reach lower), straddling the
-    # lead can's axis.
+    # About 2/3 dia tall (the 0.20 lip + border sets the bottom),
+    # straddling the lead can's axis.
     assert 0.6 <= n.height / d.can_dia <= 0.75
     assert n.z_lo < n.zc < n.z_hi
     # The full-height opening still lets fingers in.
@@ -272,7 +275,7 @@ def test_finger_notch_quarter_chunky(app_mod):
     xs, zs = [p[0] for p in poly], [p[1] for p in poly]
     assert (min(xs), max(xs)) == pytest.approx(
         (-FINGER_FRONT_OVERCUT, 11.14), abs=0.01)
-    assert (min(zs), max(zs)) == pytest.approx((5.72, 19.75), abs=0.01)
+    assert (min(zs), max(zs)) == pytest.approx((6.70, 19.75), abs=0.01)
 
 
 @pytest.mark.parametrize("dims", [SODA, CHUNKY])
@@ -419,8 +422,8 @@ def test_finger_depth_scaled_clamp_is_reported(app_mod):
 
 
 @pytest.mark.parametrize("depth,needle", [
-    ("30", "finger notch too shallow: 2.0 mm full-height opening, needs >= "
-           "11.7 mm; set --finger-depth >= 39.7 mm or use --no-finger-cutout"),
+    ("30", "finger notch too shallow: 4.0 mm full-height opening, needs >= "
+           "11.7 mm; set --finger-depth >= 37.7 mm or use --no-finger-cutout"),
     ("250", "--finger-depth 250.0 mm runs past the front piece (max 201.2 "
             "mm); lower --finger-depth or use --no-finger-cutout"),
 ])
@@ -621,9 +624,9 @@ def test_summary_on_end_split(app_mod):
     assert lines[4:] == [
         "  lane padding 1.5 mm/side + fit 0.40 -> lane width 129.80 mm, lane "
         "bore 80.30 mm",
-        "  front opening 89.9 mm for a 79.9 mm can + clearance + padding (lip "
-        "11.7 mm, needs >= 80.9 mm to lift the can out)",
-        "  finger cutouts: on (front piece, both side walls, 56 x 42.1 mm "
+        "  front opening 86.0 mm for a 79.9 mm can + clearance + padding (lip "
+        "15.6 mm, needs >= 80.9 mm to lift the can out)",
+        "  finger cutouts: on (front piece, both side walls, 52.1 x 42.1 mm "
         "notch open to the front edge)",
         "  top dovetail: 6 mm pad under the roof at each seam (no detent)",
         "  print orientation: on-end (rotated at export; built in use frame)",
@@ -637,11 +640,11 @@ def test_summary_on_end_split(app_mod):
 
 def test_summary_single_and_interior(app_mod):
     lines = _summary(app_mod, "--total-length", "200")
-    assert "    seg1of1: stands on its back wall (print bbox 87.2 x 122.8 x "\
+    assert "    seg1of1: stands on its back wall (print bbox 90.5 x 122.8 x "\
         "200.0 mm)" in lines
     assert ("  front opening 68.9 mm for a 67.9 mm can + clearance + padding "
-            "(lip 9.9 mm, needs >= 68.9 mm to lift the can out), shelf raised "
-            "0.02 mm so the can lifts out over the lip") in lines
+            "(lip 13.2 mm, needs >= 68.9 mm to lift the can out), shelf raised "
+            "3.32 mm so the can lifts out over the lip") in lines
     assert not any("top dovetail:" in ln for ln in lines)
     assert not any("note:" in ln for ln in lines)
     lines = _summary(app_mod, "--total-length", "22in")
@@ -687,8 +690,8 @@ def test_scaled_summary_grip_lines_before_wrote(app_mod):
         "  lane padding 1.5 mm/side (0.375 at 1/4 scale) + fit 0.40 -> lane "
         "width 33.05 mm, lane bore 20.68 mm")
     assert lines[i + 2] == (
-        "  front opening 23.1 mm for a 20.3 mm can + clearance + padding (lip "
-        "2.9 mm, needs >= 21.3 mm to lift the can out)")
+        "  front opening 22.1 mm for a 20.3 mm can + clearance + padding (lip "
+        "3.9 mm, needs >= 21.3 mm to lift the can out)")
     assert lines[i + 3].startswith("  finger cutouts: on (front piece")
     # At the 3 deg default the seam rise clears the top pad: no extra.
     assert lines[i + 4] == (

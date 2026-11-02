@@ -301,7 +301,7 @@ def test_option_docs_spot_checks(registry):
     assert lip["negative_flag"] == "--no-stacking-lip" and lip["flag_sets"] is True
 
     lh = _doc(registry, "can", "lip_height")
-    assert lh["auto"] == "auto, 0.15 x the can diameter, min 6 mm"
+    assert lh["auto"] == "auto, 0.20 x the can diameter, min 6 mm"
     assert lh["units"] == "mm"
 
     fd = _doc(registry, "can", "finger_depth")

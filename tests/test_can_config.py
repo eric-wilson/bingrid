@@ -143,7 +143,7 @@ def test_shelf_height_default_slope_worked(config_mod, length, shelf):
     # lane_bore + top_rail + total_length * tan(slope) = 74.7 + L * tan(3 deg)
     # (floor_slab = wall + 2.4 mm stack recess; lane_bore = 66.8 + 1.5 mm
     # padding), plus the front-opening auto-grow (only the 200 mm single
-    # piece needs it: 0.02 mm -> 85.2 mm). The built part adds the 2 mm stack
+    # piece needs it: 3.32 mm -> 88.5 mm with the 0.20 lip). The built part adds the 2 mm stack
     # lip on top.
     d = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm(length))
     assert d._shelf_height_base == pytest.approx(shelf, abs=0.05)
@@ -152,7 +152,7 @@ def test_shelf_height_default_slope_worked(config_mod, length, shelf):
     )
     assert d.shelf_height == pytest.approx(
         d._shelf_height_base + d.front_opening_extra)
-    grow = 0.02 if length == "200" else 0.0
+    grow = 3.32 if length == "200" else 0.0
     assert d.front_opening_extra == pytest.approx(grow, abs=0.01)
 
 
@@ -409,15 +409,15 @@ def test_reserve_once(config_mod, length):
 # --- front lip height rule -------------------------------------------------
 
 def test_front_lip_small_can_hits_floor(config_mod):
-    # dia 18 -> 18*0.15 = 2.7 < 6.0 -> clamped up to LIP_MIN (6.0).
+    # dia 18 -> 18*0.20 = 3.6 < 6.0 -> clamped up to LIP_MIN (6.0).
     d = _dispenser(config_mod, can_dia=18.0, can_length=60.0, total_length_mm=200.0)
     assert d.front_lip_z == pytest.approx(6.0)
 
 
 def test_front_lip_mid_can_under_cap(config_mod):
-    # soda dia 66 -> 66*0.15 = 9.9, under the 33.0 cap.
+    # soda dia 66 -> 66*0.20 = 13.2, under the 33.0 cap.
     d = _dispenser(config_mod, total_length_mm=406.4)
-    assert d.front_lip_z == pytest.approx(9.9)
+    assert d.front_lip_z == pytest.approx(13.2)
     assert d.front_lip_z < 66.0 * 0.5
 
 

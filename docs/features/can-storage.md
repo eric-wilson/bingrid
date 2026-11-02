@@ -61,7 +61,7 @@ Properties not listed are unchanged.
 | `CanJointConfig.length_z` | `CanJointConfig.length_x` | relabelled axis (value still `= cap`) |
 | `outer_width` (= `lane_width + 2·wall`, shipped "shell X") | `outer_width` (= `lane_width + 2·wall`, **shell Y / lane width**) | **axis remeaning**: now the lane-width (Y) cross-section bound |
 | `outer_depth` (= `lane_bore + 2·wall`, shipped "shell Y") | `outer_height` (= `wall + lane_bore + top_rail + slope_rise_x`, **shell Z / up**) | **reworked** — height now includes the floor slab, top rail, **and the per-segment slope rise** (see Finding 1), not a bare bore |
-| `front_stop` (= `max(lane_bore·0.25, 6.0)`) | `front_lip_z` (= `clamp(can_dia·0.15, 6.0, can_dia·0.5)`; 0.30 before the front-opening fix) | **formula reworked** — lip height derived from the can *diameter* (see Finding 7) |
+| `front_stop` (= `max(lane_bore·0.25, 6.0)`) | `front_lip_z` (= `clamp(can_dia·0.20, 6.0, can_dia·0.5)`; 0.30 before the front-opening fix, then 0.15) | **formula reworked** — lip height derived from the can *diameter* (see Finding 7) |
 | `usable_seg_len` (= `plate.usable_min`) | `usable_seg_len` (= `plate.usable_x`) | **datum reworked** — segmentation now runs along bed X (the shipped value was `usable_min`; see Finding 5) |
 | `base_bin` (`grid_y = ceil(outer_depth / 42)`) | `base_bin` (`grid_y = ceil(seg_length / 42)`) | **reworked** — the removed `outer_depth` is replaced by `seg_length` on the X footprint axis (see Finding 4) |
 | `SegmentSpec(is_first, is_last, male_top, female_bottom)` | `SegmentSpec(is_front, is_back, male_pos, female_neg, floor_base_z)` | relabelled to the roll frame + a new continuous-ramp offset (see Finding 2) |
@@ -246,7 +246,8 @@ where `floor_slab = wall + stack_recess` (`stack_recess = stack_lip + clearance`
 with stack on, 0 with `--no-stack`).
 Worked at the 3° default with the 1.5 mm lane padding (soda, stack on; the
 built part adds the 2 mm stack lip): 200 mm single `shelf_height ≈ 85.18 mm`
-before the front-opening auto-grow, 85.2 mm after it (part ≈ 87.2 mm; see
+before the front-opening auto-grow, 88.5 mm after it with the 0.20 lip (part
+≈ 90.5 mm; see
 "Front opening"), 16in `≈ 96.0 mm` on both segments (part ≈ 98.0 mm), 22in
 `≈ 104.0 mm` on all three (part ≈ 106.0 mm) — well within the P1S Z. (At the
 old 2° with no padding: 83.7 / 87.4 / 92.7 mm. At an explicit `--slope-deg 5`
@@ -261,14 +262,19 @@ roll off the front, while staying low enough that the user can still **grab and
 remove** the front can (retain, don't trap).
 
 - **Height rule (documented):** `front_lip_z = clamp(can_dia · LIP_FRACTION,
-  LIP_MIN, can_dia · LIP_MAX_FRACTION)` where `LIP_FRACTION = 0.15`,
-  `LIP_MIN = 6.0 mm`, `LIP_MAX_FRACTION = 0.5`. So the lip is **15 % of the can
-  diameter** (0.3 × the radius): soda 9.9 mm, chunky 11.7 mm. Why that is
+  LIP_MIN, can_dia · LIP_MAX_FRACTION)` where `LIP_FRACTION = 0.20`,
+  `LIP_MIN = 6.0 mm`, `LIP_MAX_FRACTION = 0.5`. So the lip is **20 % of the can
+  diameter** (0.4 × the radius): soda 13.2 mm, chunky 15.6 mm. Why that is
   enough: a can resting against a lip of height `h` only climbs it once the
-  floor slope passes `arccos(1 − h/r)`, which is ≈ 45° at `h = 0.3·r`, far
-  above the 3° default and above the 30° maximum `--slope-deg`. (It was 0.30
-  until the front-opening fix below; any value in the open range `(0, 0.5)`
-  retains a resting cylinder.) `--lip-height H` overrides the rule (mm at full
+  floor slope passes `arccos(1 − h/r)`, which is `arccos(0.6)` ≈ 53° at
+  `h = 0.4·r` (≈ 45° at the previous 0.15), far above the 3° default and above
+  the 30° maximum `--slope-deg`. (It was 0.30 until the front-opening fix
+  below, then 0.15; any value in the open range `(0, 0.5)` retains a resting
+  cylinder.) **0.15 → 0.20 (user-approved):** after the front-opening fix made
+  the shelf taller, the user's 1/4-scale chunky test print let the test can
+  roll out too easily, so the lip was raised a little to retain the cans
+  better. The front-opening invariant below still holds: the taller lip takes
+  the opening down 1:1 and the shelf auto-grows if that leaves too little. `--lip-height H` overrides the rule (mm at full
   size, × S under `--scale`, still clamped to `MIN_FRONT_LIP` there); it must
   be > 0 and below the can radius, else exit 2 (`--lip-height must be
   positive` / `--lip-height H mm must be below the can radius (R mm); a taller
@@ -314,21 +320,25 @@ single piece.
   shortfall (`front_opening_extra`), never more. Every segment of a split
   shelf shares `shelf_height`, so they grow together and still stack. The
   growth is inside the height-vs-plate guard.
-- **Summary:** `front opening 89.9 mm for a 79.9 mm can + clearance + padding
-  (lip 11.7 mm, needs >= 80.9 mm to lift the can out)`, plus `, shelf raised N
+- **Summary:** `front opening 86.0 mm for a 79.9 mm can + clearance + padding
+  (lip 15.6 mm, needs >= 80.9 mm to lift the can out)`, plus `, shelf raised N
   mm so the can lifts out over the lip` when it grew.
 
-At the 3° default with the 1.5 mm lane padding (the 2°, no-padding values from
-the front-opening fix in parentheses):
+At the 3° default with the 1.5 mm lane padding and the 0.20 lip (the previous
+0.15 lip's values in parentheses; `needs` does not depend on the lip):
 
 | shelf | lip | front opening | needs | growth | shelf_height |
 |---|---|---|---|---|---|
-| 16in chunky | 11.7 | 89.9 (81.3) | 80.9 (79.4) | 0 | 108.0 (99.4) |
-| 16in chunky 1/4 | 2.93 | 23.07 (21.65) | 21.27 (20.9) | 0 | 28.8 (27.37) |
-| 22in soda | 9.9 | 87.7 (76.4) | 68.9 (67.4) | 0 | 104.0 (92.7) |
-| 200 mm soda single | 9.9 | 68.9 (67.4) | 68.9 (67.4) | 0.02 (3.52) | 85.2 (83.7) |
-| 16in soda / soup_small | 9.9 | 79.7 (71.1) | 68.9 (67.4) | 0 | 96.0 (87.4) |
-| 16in tall | 12.45 | 94.15 (85.5) | 85.9 (84.4) | 0 | 113.0 (104.4) |
+| 16in chunky | 15.6 (11.7) | 86.0 (89.9) | 80.9 | 0 | 108.0 |
+| 16in chunky 1/4 | 3.9 (2.93) | 22.1 (23.07) | 21.27 | 0 | 28.8 |
+| 22in soda | 13.2 (9.9) | 84.4 (87.7) | 68.9 | 0 | 104.0 |
+| 200 mm soda single | 13.2 (9.9) | 68.9 (68.9) | 68.9 | 3.32 (0.02) | 88.5 (85.2) |
+| 16in soda / soup_small | 13.2 (9.9) | 76.4 (79.7) | 68.9 | 0 | 96.0 |
+| 16in soup_reg | 14.8 (11.1) | 82.8 (86.5) | 76.9 | 0 | 104.0 |
+| 16in tall | 16.6 (12.45) | 90.0 (94.15) | 85.9 | 0 | 113.0 |
+
+Only the 200 mm single piece grows at the default slope; an explicit
+`--slope-deg 2` 16in chunky at 1/4 also grows, by 0.23 mm.
 
 (The old 0.30 lip — 23.4 / 5.85 / 19.8 mm — left 69.6 / 18.72 / 66.5 / 54.0 mm
 on the first four rows at 2°.)
@@ -395,7 +405,7 @@ scale) + fit 0.40 -> lane width 33.05 mm, lane bore 20.68 mm`.
 |---|---|---|---|---|
 | 16in chunky | 129.80 | 80.30 | 1.5 | 108.0 (99.39) |
 | 16in chunky 1/4 | 33.05 | 20.68 | 0.375 | 28.8 (27.37) |
-| 200 mm soda single | 118.80 | 68.30 | 1.5 | 85.2 (83.7) |
+| 200 mm soda single | 118.80 | 68.30 | 1.5 | 88.5 with the 0.20 lip; 85.2 at 0.15 (83.7) |
 
 `tests/test_can_lane_padding.py` pins the formulas, validation, scaling and
 summary; `tests/test_can_lane_padding_integration.py` places the real test can
@@ -486,7 +496,7 @@ accordingly.
 | `slope_rise_x` | `seg_length · tan(radians(slope_deg))` | **per-segment** Z gained front→back over one segment (folds the ramp into the shell height) |
 | `outer_height` | `wall + lane_bore + top_rail + slope_rise_x` | shell **Z** = floor slab (`wall`) + vertical can envelope (`lane_bore`) + top rail (`wall`) + per-segment slope rise (`slope_rise_x`). The stack lip sits **on** the top rail and does not add height. |
 | `pitch_x` | `can_dia + clearance` | **roll-axis pitch = can diameter + clearance** (X, center-to-center of adjacent cans rolling single file; no lane padding) |
-| `front_lip_z` | `clamp(can_dia·0.15, 6.0, can_dia·0.5)` (or `--lip-height`) | front retaining lip height (Z), capped at the can radius |
+| `front_lip_z` | `clamp(can_dia·0.20, 6.0, can_dia·0.5)` (or `--lip-height`) | front retaining lip height (Z), capped at the can radius |
 | `front_opening_z` | lip top → lowest solid over the front can path | ≥ `can_dia + clearance + lane_padding + 1.0`; `shelf_height` auto-grows by the shortfall (`front_opening_extra`) |
 | `front_lip_base_x` | `wall` | the lip's **roll-axis footprint** (X): the lip is the solid un-cut front wall, so the roll run it consumes is one wall thickness |
 
@@ -590,8 +600,8 @@ physical guarantee.
 
 For `soda` (`dia 66.0`, `len 115.0`), `normal` fit (`clearance 0.40`), `wall 2.0`,
 plate `256×256` margin `10`: `pitch_x = 66.0 + 0.40 = 66.4`;
-`column_reserve_x = 2·wall = 4.0`; `front_lip_z = clamp(66·0.15, 6.0, 66·0.5) =
-clamp(9.9, 6.0, 33.0) = 9.9`.
+`column_reserve_x = 2·wall = 4.0`; `front_lip_z = clamp(66·0.20, 6.0, 66·0.5) =
+clamp(13.2, 6.0, 33.0) = 13.2`.
 
 - `--total-length 16in` → `406.4 mm` → `usable_seg_len = usable_x = 236`,
   `segment_count = ceil(406.4/236) = 2`, `seg_length = 203.2 mm` each (≤ 236 ✓).
@@ -932,7 +942,7 @@ raw-dims flags, so precheck/build_config never inspect raw argv.
 | 10 | `fit` | `--fit` | CHOICE | `normal` | `("snug","normal","loose")` | — | clearance preset: snug 0.25 / normal 0.40 / loose 0.60 mm (lane + joint) |
 | 10a | `lane_padding` | `--lane-padding` | FLOAT | `1.5` (`LANE_PADDING_DEFAULT`) | — | — | extra lane room for dented/bulged cans, mm per side at full size (both sides of the width, once above the can; scales truly with `--scale`, unlike the fit clearance); `>= 0` and `<= 0.25 × can_dia` (see "Lane padding (`--lane-padding`)") |
 | 11 | `side_pattern` | `--side-pattern` | CHOICE | `hex` | `("hex","slots","solid")` | — | side-wall cutout pattern: honeycomb `hex` (default), vertical `slots`, or `solid` full walls |
-| 11a | `lip_height` | `--lip-height` | FLOAT | `None` (auto) | — | — | front lip height, mm at full size (× S under `--scale`, `MIN_FRONT_LIP` clamp kept); > 0 and below the can radius; the shelf auto-grows if the can could not lift out over it (default: `clamp(0.15·can_dia, 6, 0.5·can_dia)`; see "Front opening") |
+| 11a | `lip_height` | `--lip-height` | FLOAT | `None` (auto) | — | — | front lip height, mm at full size (× S under `--scale`, `MIN_FRONT_LIP` clamp kept); > 0 and below the can radius; the shelf auto-grows if the can could not lift out over it (default: `clamp(0.20·can_dia, 6, 0.5·can_dia)`; see "Front opening") |
 | 11b | `scale` | `--scale` | STR | `"1"` | — | — | working-miniature scale, `0 < S <= 1` (`0.25` or `1/4`); layout stays full-size (see "Scaled prototypes (`--scale`)") |
 | 12 | `stack` | `--no-stack` | BOOL | `True` | `NEGATIVE_OFF` (no `negative_flag`) | — | disable the vertical stacking interface |
 | 12a | `finger_cutout` | `--no-finger-cutout` | BOOL | `True` | `NEGATIVE_OFF` (no `negative_flag`) | — | disable the open-front finger notches in both side walls at the lead can |
@@ -1033,8 +1043,8 @@ Built can dispenser: chunky (dia 78 x len 126 mm)
   capacity 5 cans overall (~3 per segment, nominal split)
   slope 3 deg, side pattern hex, joint: dovetail (snap-detent) + top dovetail, stack: on, gridfinity base: off
   lane padding 1.5 mm/side + fit 0.40 -> lane width 129.80 mm, lane bore 80.30 mm
-  front opening 89.9 mm for a 79.9 mm can + clearance + padding (lip 11.7 mm, needs >= 80.9 mm to lift the can out)
-  finger cutouts: on (front piece, both side walls, 56 x 42.1 mm notch open to the front edge)
+  front opening 86.0 mm for a 79.9 mm can + clearance + padding (lip 15.6 mm, needs >= 80.9 mm to lift the can out)
+  finger cutouts: on (front piece, both side walls, 52.1 x 42.1 mm notch open to the front edge)
   top dovetail: 6 mm pad under the roof at each seam (no detent)
   print orientation: on-end (rotated at export; built in use frame)
     seg1of2: stands on its open front end, dovetail tabs up (print bbox 110.0 x 133.8 x 209.2 mm)
@@ -1314,19 +1324,21 @@ shallower notch is wanted.
   - **Upper edge** `z_hi = zc + FINGER_TOP·can_dia` (0.35) over the lead can's
     axis `zc`, well under the roof: the top rail stays tied to the side wall
     above the notch, and the wall in front becomes a C around the notch.
-  - Size (default depth, 0.15 lip): chunky 54.4 tall × 41.4 deep (band
-    18.1–72.5 mm, full height to x = 14.2, apex at x = 41.4: 20% of the 203.2
-    mm front piece); soda 45.8 × 35.4 (band 16.3–62.1, full height to x =
-    12.5: 19% of a 22in front piece, 18% of a 200 mm single piece); 16in
-    chunky at 1/4: 13.6 × 11.0 (22% of the 50.8 mm piece, the clamped borders
-    weigh more). That is ~0.7 × can_dia tall, centred near the can axis (the
+  - Size (default depth, 0.20 lip, 3° slope, 1.5 mm padding): chunky 52.1
+    tall × 42.15 deep (band 22.0–74.1 mm, full height to x = 16.1, apex at
+    x = 42.15: 21% of the 203.2 mm front piece); soda 43.9 × 36.15 (band
+    19.6–63.5, full height to x = 14.2: 19% of a 22in front piece, 18% of a
+    200 mm single piece); 16in chunky at 1/4: 13.05 × 11.14 (band 6.7–19.75,
+    full height to x = 4.6; 22% of the 50.8 mm piece, the clamped borders
+    weigh more). That is ~2/3 × can_dia tall, centred near the can axis (the
     lip + border sets the bottom). Lowering the lip from 0.30 to 0.15 moved
-    the bottom edge down with it (chunky 29.8 → 18.1 mm), so the notch is
-    taller and, with the apex still at the lead can's centre, its full-height
-    run is shorter (chunky 20.0 → 14.2 mm, still over the 11.7 mm
-    `FINGER_MIN_OPEN` floor). On a steep `--slope-deg` (above ~8–10° for the
-    presets at 16in; it was ~20° with the 0.30 lip) the default notch now
-    trips the too-shallow guard; set `--finger-depth` as the error says. It scales with the can under `--scale`;
+    the bottom edge down with it (chunky 29.8 → 18.1 mm); raising it to 0.20
+    moved it back up 3.9 mm (chunky 18.1 → 22.0 mm), so the notch is shorter
+    and, with the apex still at the lead can's centre, its full-height run is
+    longer (chunky 14.2 → 16.1 mm, over the 11.7 mm `FINGER_MIN_OPEN`
+    floor). On a steep `--slope-deg` (from ~14.5–17.5° for the presets at
+    16in; ~9.5–13° with the 0.15 lip, ~20° with the 0.30 lip) the default
+    notch trips the too-shallow guard; set `--finger-depth` as the error says. It scales with the can under `--scale`;
     only the border (`pattern_wall`, ≥ `MIN_PRINT_WALL`) is clamped, and that
     clamp is already reported.
   - `--finger-depth` under `--scale` is clamped like the other printable

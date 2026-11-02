@@ -146,7 +146,7 @@ OPTIONS = (
         "lip_height", "--lip-height", OptionType.FLOAT,
         "front lip height, mm at full size (scales with --scale); must be "
         "below the can radius; the shelf grows if the can could not lift "
-        "out over it (default: auto, 0.15 x the can diameter, min 6 mm)",
+        "out over it (default: auto, 0.20 x the can diameter, min 6 mm)",
         default=None,
     ),
     OptionSpec(
