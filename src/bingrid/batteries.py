@@ -13,6 +13,7 @@ height-unit auto-fit and pocket depth.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 
@@ -72,6 +73,27 @@ class BatteryPreset:
         if self.height <= 0:
             raise ValueError(f"battery {self.name!r} height must be positive")
 
+    def footprint(
+        self, shape: str
+    ) -> "tuple[float | None, float | None, float | None]":
+        """``(item_w, item_d, item_dia)`` for a pocket of ``shape``.
+
+        The preset's own shape returns its measured fields verbatim. Asking for
+        the OTHER shape converts the footprint so the cell still fits:
+
+        * round cell -> ``rect``: a dia x dia square pocket (flat ribs, no
+          wasted corners -- the cheaper packed grid).
+        * rect cell -> ``round``: the circumscribed circle, ``hypot(w, d)``, so
+          the whole block drops into the round pocket.
+        """
+        if shape not in ("rect", "round"):
+            raise ValueError(f"pocket shape must be 'rect' or 'round', not {shape!r}")
+        if shape == self.shape:
+            return (self.item_w, self.item_d, self.item_dia)
+        if shape == "rect":  # round cell in a square pocket
+            return (self.item_dia, self.item_dia, None)
+        return (None, None, math.hypot(self.item_w, self.item_d))
+
 
 def _round(
     name: str, dia: float, height: float, orientation: str = "flat"
@@ -129,5 +151,6 @@ def type_help() -> str:
         else:
             dims = f"rect {preset.item_w:g}x{preset.item_d:g}"
         lines.append(f"  {preset.name}: {dims} x {preset.height:g}")
+    lines.append("override the pocket shape with --pocket-shape round|rect")
     lines.append("for a custom item, use `bingrid holder` with --item-* flags")
     return "\n".join(lines)

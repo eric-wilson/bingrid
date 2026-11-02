@@ -64,18 +64,32 @@ _PROUD_OPTION = OptionSpec(
 )
 
 
+# Battery's --pocket-shape: same dest/flag as holder's, plus an 'auto' default
+# that keeps the preset's own shape (round cylinders, rect 9V). round/rect
+# override it; build_config converts the preset footprint to fit.
+_POCKET_SHAPE_OPTION = OptionSpec(
+    "pocket_shape", "--pocket-shape", OptionType.CHOICE,
+    "pocket shape: auto (the battery type's own shape), round, or rect "
+    "(square pockets share flat ribs -- less plastic on a packed grid) "
+    "(default: auto)",
+    default="auto", choices=("auto", "round", "rect"),
+)
+
+_SWAPPED = {"proud": _PROUD_OPTION, "pocket_shape": _POCKET_SHAPE_OPTION}
+
+
 def _build_options() -> "tuple[OptionSpec, ...]":
     """Holder's options minus the raw item flags, plus a leading ``--type``.
 
     The ``--type`` CHOICE is inserted just after holder's ``--x``/``--y`` so it
     reads near the front of the menu; every other holder option is kept verbatim
-    (including ``--pocket-shape``, whose value is overridden by the preset in
-    ``build_config`` -- it is kept only so the gate structure stays identical),
-    except ``--proud``, which is swapped IN PLACE for :data:`_PROUD_OPTION` so a
-    battery tray defaults to a grabbable 2/3-depth pocket.
+    except two swapped IN PLACE: ``--proud`` (:data:`_PROUD_OPTION`, so a
+    battery tray defaults to a grabbable 2/3-depth pocket) and
+    ``--pocket-shape`` (:data:`_POCKET_SHAPE_OPTION`, adding ``auto`` = the
+    preset's shape).
     """
     kept = [
-        _PROUD_OPTION if o.dest == "proud" else o
+        _SWAPPED.get(o.dest, o)
         for o in holder.OPTIONS if o.dest not in _REMOVED_DESTS
     ]
     # Insert --type right after the leading --x/--y pair (index 2 in holder's
@@ -95,16 +109,11 @@ def build_config(args: Namespace) -> HolderConfig:
     preset = batteries.PRESETS[args.type]
 
     # Factory-load the preset onto the namespace so holder's resolution path
-    # sees it exactly as if the user had typed the raw item flags.
-    args.pocket_shape = preset.shape
-    if preset.shape == "round":
-        args.item_dia = preset.item_dia
-        args.item_w = None
-        args.item_d = None
-    else:
-        args.item_w = preset.item_w
-        args.item_d = preset.item_d
-        args.item_dia = None
+    # sees it exactly as if the user had typed the raw item flags. 'auto' keeps
+    # the preset's shape; round/rect convert its footprint (see footprint()).
+    shape = preset.shape if args.pocket_shape == "auto" else args.pocket_shape
+    args.pocket_shape = shape
+    args.item_w, args.item_d, args.item_dia = preset.footprint(shape)
     args.item_height = preset.height
 
     # Orientation: upright coin cells stand on edge in a thin slot. The slot's
@@ -119,7 +128,7 @@ def build_config(args: Namespace) -> HolderConfig:
     # the same standing dimension holder's units auto-fit and pocket depth use.
     if args.proud is None:
         if preset.orientation == "upright":
-            vertical = preset.item_dia if preset.shape == "round" else preset.item_d
+            vertical = args.item_dia if shape == "round" else args.item_d
         else:
             vertical = preset.height
         args.proud = vertical * (1.0 - POCKET_DEPTH_FRACTION)
@@ -160,15 +169,14 @@ def _recover_type(config: HolderConfig) -> "str | None":
     The dispatcher calls ``summary(config, paths)`` without the namespace, and
     :class:`HolderConfig` has no type field, so the chosen type is recovered by
     matching the config's pocket shape + item footprint against the preset
-    table. Returns the matching name or ``None`` if nothing matches.
+    table (converted to the config's pocket shape, so a --pocket-shape override
+    still matches) plus the item height (which separates the same-diameter coin
+    cells). Returns the matching name or ``None`` if nothing matches.
     """
+    got = (config.item_w, config.item_d, config.item_dia)
     for name, preset in batteries.PRESETS.items():
-        if preset.shape != config.pocket_shape:
-            continue
-        if preset.shape == "round":
-            if config.item_dia == preset.item_dia:
-                return name
-        elif config.item_w == preset.item_w and config.item_d == preset.item_d:
+        if (preset.footprint(config.pocket_shape) == got
+                and config.item_height == preset.height):
             return name
     return None
 
