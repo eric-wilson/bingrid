@@ -137,6 +137,12 @@ OPTIONS = (
         "count of 7 mm Gridfinity height units (default: auto / 3)",
         default=None,
     ),
+    OptionSpec(
+        "height", "--height", OptionType.FLOAT,
+        "target overall bin height in mm (incl. stacking lip); rounds UP to "
+        "the next 7 mm height unit. Alternative to --units (default: auto)",
+        default=None,
+    ),
     # --- inherited bin group (copied VERBATIM from generators/bin.py) ------
     OptionSpec(
         "pitch", "--pitch", OptionType.FLOAT,
@@ -446,10 +452,15 @@ def _make_holder(bin_cfg: BinConfig, args: Namespace) -> HolderConfig:
     )
 
 
-def _resolve_units(args: Namespace, bin_grid_x: int, bin_grid_y: int) -> int:
-    """Height units: explicit ``--units`` wins, else auto-fit from the item.
+# Ceiling for the --height unit search (40 x 7 mm = 280 mm, past any bed).
+_MAX_HEIGHT_UNITS = 40
 
-    When ``--units`` is given it is used verbatim. Otherwise, if an item height
+
+def _resolve_units(args: Namespace, bin_grid_x: int, bin_grid_y: int) -> int:
+    """Height units: explicit ``--units`` wins, else ``--height``, else auto-fit.
+
+    When ``--units`` is given it is used verbatim. ``--height`` picks the
+    smallest unit count reaching that overall height. Otherwise, if an item height
     is given, pick the smallest ``height_units`` whose body leaves at least
     ``item_height - proud`` of pocket depth above the cavity floor (so the item
     sits with ``proud`` mm standing clear); failing that, fall back to the bin
@@ -457,6 +468,17 @@ def _resolve_units(args: Namespace, bin_grid_x: int, bin_grid_y: int) -> int:
     """
     if args.units is not None:
         return args.units
+
+    # --height: the smallest unit count whose finished part (body + lip) is at
+    # least the requested height. Heights are quantized to 7 mm units, so the
+    # result can be up to one unit taller; below one unit it floors at 1.
+    target = getattr(args, "height", None)
+    if target is not None:
+        for units in range(1, _MAX_HEIGHT_UNITS + 1):
+            probe = _make_bin(args, bin_grid_x, bin_grid_y, units)
+            if probe.overall_height + 1e-9 >= target:
+                return units
+        return _MAX_HEIGHT_UNITS
 
     # Upright sizes the bin height from the STANDING dimension (the item lies on
     # edge, so its vertical extent is item_dia (round) / item_d (rect), not
@@ -586,9 +608,17 @@ def lip_paint_guards(args: Namespace) -> "str | None":
 
     Ported bin lip/paint guards (verbatim intent): --split-lip and --3mf each
     need the stacking lip, and --3mf-paint needs a lip unless --color-band moves
-    the paint to a mid-wall band. Returns an error string (dispatcher maps it to
-    exit 2) or ``None`` when clean.
+    the paint to a mid-wall band. Also the shared height guard: --units and
+    --height are two ways to say the same thing, so only one may be given.
+    Returns an error string (dispatcher maps it to exit 2) or ``None`` when
+    clean.
     """
+    height = getattr(args, "height", None)
+    if height is not None:
+        if args.units is not None:
+            return "give either --units or --height, not both"
+        if height <= 0:
+            return "--height must be positive"
     if args.split_lip and not args.stacking_lip:
         return "--split-lip requires the stacking lip"
     if args.three_mf and not args.stacking_lip:
