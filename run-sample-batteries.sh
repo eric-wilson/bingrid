@@ -68,6 +68,10 @@ bingrid holder --x 2 --y 2 --pocket-shape rect \
     --item-w "$AA_W" --item-d "$AA_D" --item-height "$AA_H" --slim \
     --output-dir "$OUT" --name battery_AA_square_slim_bin2x2
 
+bingrid holder --x 2 --y 2 --pocket-shape rect \
+    --item-w "14.5" --item-d "14.5" --item-height "38.75" --slim \
+    --output-dir "../.output/battery-samples" --name battery_AA_square_slim_bin2x2_short
+    
 echo ""
 echo "Wrote battery-tray samples to src/$OUT :"
 ls -la "$OUT"

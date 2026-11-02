@@ -34,7 +34,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/src"
 
-OUT="../.output/can-samples"
+OUT="../.output/can-samples/regular"
 mkdir -p "$OUT"
 
 # --- Required targets -----------------------------------------------------
@@ -78,7 +78,7 @@ bingrid can --type soda --total-length 16in --slope-deg 8 \
 # miniature would fit one plate; walls/features are clamped to printable
 # minimums and clearances stay full-size (see the summary). Default names
 # carry the scale tag, e.g. can_soda_406mm_scale0.25_seg1of2.
-OUT_SCALE="../.output/can-scale-samples"
+OUT_SCALE="../.output/can-samples/scaled-25-percent"
 mkdir -p "$OUT_SCALE"
 bingrid can --type soda --total-length 16in --scale 0.25 \
     --output-dir "$OUT_SCALE"
@@ -91,12 +91,13 @@ bingrid can --type chunky --total-length 16in --scale 0.25 \
 # Default names (no --name). Every STL is already standing on the end it
 # prints on: the front piece on its open front end (tabs up), the back piece
 # and a single piece on the back wall.
-OUT_GRIP="../.output/can-grip-samples"
+OUT_GRIP="../.output/can-samples/v2-with-grip"
 mkdir -p "$OUT_GRIP"
 bingrid can --type chunky --total-length 16in --scale 1/4 \
-    --output-dir "$OUT_GRIP"
+    --output-dir "$OUT_GRIP" --test-can
 bingrid can --type chunky --total-length 16in \
-    --output-dir "$OUT_GRIP"
+    --output-dir "$OUT_GRIP" --test-can
+    
 bingrid can --type soda --total-length 200 \
     --output-dir "$OUT_GRIP"
 echo ""
