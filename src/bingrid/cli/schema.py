@@ -18,6 +18,8 @@ forms (``isinstance(x, bool)``, ``isinstance(x, tuple)``).
 from __future__ import annotations
 
 import enum
+import math
+import re
 from argparse import Namespace
 from dataclasses import dataclass
 from pathlib import Path
@@ -199,9 +201,64 @@ class OptionSpec:
             raise ValueError(f"unknown OptionType {self.type!r}")
 
 
+_CONSTANT_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def _is_scalar_value(value: Any) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, (bool, int, str))
+
+
+@dataclass(frozen=True)
+class ConstantDoc:
+    """One read-only internal constant shown in a ``.settings.json`` file.
+
+    ``value`` is the live source symbol (not a copied literal), so the docs
+    cannot drift. It must be JSON-native: an int/float/str/bool, or a dict of
+    str -> int/float/str/bool.
+    """
+
+    name: str
+    value: Any
+    units: str | None
+    help: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not _CONSTANT_NAME_RE.match(self.name):
+            raise ValueError(f"ConstantDoc name must be UPPER_SNAKE: {self.name!r}")
+        if not isinstance(self.help, str) or not self.help:
+            raise ValueError(f"ConstantDoc {self.name}: help must be a non-empty str")
+        if self.units is not None and (
+            not isinstance(self.units, str) or not self.units
+        ):
+            raise ValueError(
+                f"ConstantDoc {self.name}: units must be a non-empty str or None"
+            )
+        value = self.value
+        if isinstance(value, dict):
+            ok = all(
+                isinstance(k, str) and _is_scalar_value(v) for k, v in value.items()
+            )
+        else:
+            ok = _is_scalar_value(value)
+        if not ok:
+            raise ValueError(
+                f"ConstantDoc {self.name}: value must be a JSON scalar or a dict "
+                f"of str -> scalar, got {value!r}"
+            )
+
+
 @dataclass(frozen=True)
 class GeneratorSpec:
-    """A registered generator: name + ordered options + bound builders."""
+    """A registered generator: name + ordered options + bound builders.
+
+    The three trailing optional fields feed the ``.settings.json`` output:
+    ``base_name(config, args, exporter)`` is the run's base output name (the
+    exporter argument is typed ``Any`` so this module never imports CadQuery),
+    ``resolved(config, args)`` a JSON-native dict of auto / derived values, and
+    ``constants`` the curated read-only internal constants.
+    """
 
     name: str
     help: str
@@ -210,6 +267,9 @@ class GeneratorSpec:
     build_and_export: Callable[[Any, Namespace, Any], "list[Path]"]
     summary: Callable[[Any, "list[Path]"], str]
     precheck: Callable[[Namespace], "str | None"] | None = None
+    base_name: Callable[[Any, Namespace, Any], str] | None = None
+    resolved: Callable[[Any, Namespace], dict] | None = None
+    constants: tuple[ConstantDoc, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.isidentifier():

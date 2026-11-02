@@ -710,8 +710,9 @@ def test_interactive_main_forwards_walk_explicit_dests(monkeypatch, app_mod):
 
     captured = {}
 
-    def fake_tail(spec, ns, explicit_dests=None):
+    def fake_tail(spec, ns, explicit_dests=None, write_settings=True):
         captured["explicit"] = explicit_dests
+        captured["write_settings"] = write_settings
         return 0
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
@@ -720,6 +721,7 @@ def test_interactive_main_forwards_walk_explicit_dests(monkeypatch, app_mod):
     monkeypatch.setattr(app_mod, "_run_tail", fake_tail)
     assert app_mod.main(["holder"]) == 0
     assert captured["explicit"] is marker
+    assert captured["write_settings"] is True
 
 
 class _NullConsole:

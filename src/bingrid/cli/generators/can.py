@@ -27,8 +27,33 @@ from pathlib import Path
 
 from ... import cans
 from ...config import (
+    FINGER_FRONT_OVERCUT,
+    FINGER_MIN_OPEN,
+    FINGER_TOP,
     FIT_PRESETS,
+    FRONT_OPENING_MARGIN,
     LANE_PADDING_DEFAULT,
+    LANE_PADDING_MAX_FRACTION,
+    LIP_FRACTION,
+    LIP_MAX_FRACTION,
+    LIP_MIN,
+    MIN_DETENT_DEPTH,
+    MIN_DETENT_DIA,
+    MIN_DOVETAIL_DEPTH,
+    MIN_DOVETAIL_FLARE,
+    MIN_DOVETAIL_WIDTH,
+    MIN_FRONT_LIP,
+    MIN_PATTERN_CELL,
+    MIN_PRINT_WALL,
+    MIN_STACK_LIP,
+    MIN_TOP_TAB,
+    PATTERN_CELL,
+    PATTERN_WALL,
+    STACK_INSET,
+    STACK_LIP_MAX,
+    TEST_CAN_CHAMFER,
+    TEST_CAN_CHAMFER_MAX_FRACTION,
+    TOP_PAD_THICKNESS,
     CanDispenserConfig,
     CanJointConfig,
     ConnectorConfig,
@@ -44,7 +69,14 @@ from ...config import (
 from ...exporter import ModelExporter
 from ...geometry import CanDispenser, SegmentSpec
 from ..registry import REGISTRY
-from ..schema import BoolStyle, GeneratorSpec, OptionSpec, OptionType
+from ..schema import BoolStyle, ConstantDoc, GeneratorSpec, OptionSpec, OptionType
+from ..settings import rnd
+
+# Full-size dovetail joint between split segments (its slide clearance tracks
+# --fit). Scaled with --scale, clamped at the MIN_DOVETAIL_* minimums.
+JOINT_WIDTH = 14.0
+JOINT_DEPTH = 5.0
+JOINT_FLARE = 2.0
 
 OPTIONS = (
     OptionSpec(
@@ -234,8 +266,8 @@ def build_config(args: Namespace) -> CanDispenserConfig:
     # 4. Resolve the joint: the dovetail slide fit mirrors --fit.
     joint = CanJointConfig(
         connector=ConnectorConfig(
-            enabled=True, width=14.0, depth=5.0, flare=2.0,
-            clearance=FIT_PRESETS[args.fit],
+            enabled=True, width=JOINT_WIDTH, depth=JOINT_DEPTH,
+            flare=JOINT_FLARE, clearance=FIT_PRESETS[args.fit],
         ),
     )
 
@@ -354,7 +386,7 @@ def build_and_export(
 ) -> "list[Path]":
     paths: "list[Path]" = []
     segments = make_segments(config)
-    base = args.name or exporter.can_default_name(config)
+    base = base_name(config, args, exporter)
     builder = CanDispenser(config)
     for seg in segments:
         model = builder.build_segment(seg)
@@ -373,6 +405,181 @@ def build_and_export(
             name=exporter.can_test_can_name(base),
         )
     return paths
+
+
+def base_name(
+    config: CanDispenserConfig, args: Namespace, exporter: ModelExporter
+) -> str:
+    """The run's base output name, e.g. ``can_chunky_406mm_scale0.25``; the
+    segments add ``_segNofM`` and the test can ``_testcan``."""
+    return args.name or exporter.can_default_name(config)
+
+
+def resolved(config: CanDispenserConfig, args: Namespace) -> dict:
+    """Auto / derived values for the ``.settings.json`` ``resolved`` block.
+
+    Keys that share an option's dest (``can_dia``, ``can_length``,
+    ``lip_height``, ``finger_depth``, ``lane_padding``) are full-size values in
+    that option's units and can be pasted into ``options``; the rest are
+    derived, read-only values. ``printed`` holds what is actually printed at
+    ``--scale`` (identical to full size at scale 1). At scale 1 the config is a
+    plain :class:`CanDispenserConfig` (no ``layout`` / ``scale`` /
+    ``adjustments``), hence the ``getattr`` reads.
+    """
+    layout = getattr(config, "layout", None) or config
+    scale = float(getattr(config, "scale", 1.0))
+
+    def apex(cfg) -> "float | None":
+        return rnd(finger_notch(cfg).x_apex) if cfg.finger_cutout else None
+
+    return {
+        "can_dia": rnd(layout.can_dia),
+        "can_length": rnd(layout.can_length),
+        "total_length_mm": rnd(layout.total_length),
+        "segment_count": layout.segment_count,
+        "seg_length": rnd(layout.seg_length),
+        "capacity": layout.capacity,
+        "lip_height": rnd(layout.front_lip_z),
+        "finger_depth": apex(layout),
+        "lane_padding": rnd(layout.lane_padding),
+        "clearance": rnd(layout.clearance),
+        "lane_width": rnd(layout.lane_width),
+        "lane_bore": rnd(layout.lane_bore),
+        "shelf_height": rnd(layout.shelf_height),
+        "printed": {
+            "scale": scale,
+            "can_dia": rnd(config.can_dia),
+            "can_length": rnd(config.can_length),
+            "seg_length": rnd(config.seg_length),
+            "shelf_height": rnd(config.shelf_height),
+            "lane_width": rnd(config.lane_width),
+            "lane_bore": rnd(config.lane_bore),
+            "lane_padding": rnd(config.lane_padding),
+            "lip_height": rnd(config.front_lip_z),
+            "finger_depth": apex(config),
+            "front_opening": rnd(config.front_opening_z),
+            "front_opening_extra": rnd(config.front_opening_extra),
+            "top_pad": rnd(config.top_pad),
+            "test_can_count": config.capacity,
+            "adjustments": list(getattr(config, "adjustments", ())),
+        },
+    }
+
+
+CONSTANTS = (
+    ConstantDoc(
+        "FIT_PRESETS", dict(FIT_PRESETS), "mm/side",
+        "per-side lane / joint clearance for each --fit preset; kept "
+        "full-size at any --scale",
+    ),
+    ConstantDoc(
+        "LIP_FRACTION", LIP_FRACTION, "x can_dia",
+        "auto --lip-height: this fraction of the can diameter",
+    ),
+    ConstantDoc("LIP_MIN", LIP_MIN, "mm", "auto --lip-height floor"),
+    ConstantDoc(
+        "LIP_MAX_FRACTION", LIP_MAX_FRACTION, "x can_dia",
+        "the front lip must stay below this fraction of the can diameter "
+        "(the can radius)",
+    ),
+    ConstantDoc(
+        "FRONT_OPENING_MARGIN", FRONT_OPENING_MARGIN, "mm",
+        "the front opening must clear the can + clearance + padding by this "
+        "much (not scaled); the shelf grows by any shortfall",
+    ),
+    ConstantDoc(
+        "LANE_PADDING_MAX_FRACTION", LANE_PADDING_MAX_FRACTION, "x can_dia",
+        "upper limit of --lane-padding",
+    ),
+    ConstantDoc(
+        "STACK_LIP_MAX", STACK_LIP_MAX, "mm",
+        "stack registration lip height cap (min of this and --wall)",
+    ),
+    ConstantDoc(
+        "PATTERN_CELL", PATTERN_CELL, "mm", "side-wall cutout cell size",
+    ),
+    ConstantDoc(
+        "PATTERN_WALL", PATTERN_WALL, "mm",
+        "side-wall cutout border / web (does not track --wall)",
+    ),
+    ConstantDoc(
+        "STACK_INSET", STACK_INSET, "mm", "per-side inset of the stack lug ring",
+    ),
+    ConstantDoc(
+        "TOP_PAD_THICKNESS", TOP_PAD_THICKNESS, "mm",
+        "pad under the roof hosting the top dovetail on split shelves",
+    ),
+    ConstantDoc(
+        "MIN_TOP_TAB", MIN_TOP_TAB, "mm",
+        "smallest top dovetail tab that still locks (--scale clamp)",
+    ),
+    ConstantDoc(
+        "FINGER_TOP", FINGER_TOP, "x can_dia",
+        "finger notch top edge above the lead can's axis",
+    ),
+    ConstantDoc(
+        "FINGER_MIN_OPEN", FINGER_MIN_OPEN, "x can_dia",
+        "smallest allowed full-height finger opening",
+    ),
+    ConstantDoc(
+        "FINGER_FRONT_OVERCUT", FINGER_FRONT_OVERCUT, "mm",
+        "the notch tool starts this far in front of the shelf so it opens the "
+        "front edge",
+    ),
+    ConstantDoc(
+        "MIN_PRINT_WALL", MIN_PRINT_WALL, "mm",
+        "--scale printable minimum: wall thickness",
+    ),
+    ConstantDoc(
+        "MIN_FRONT_LIP", MIN_FRONT_LIP, "mm",
+        "--scale printable minimum: front lip height",
+    ),
+    ConstantDoc(
+        "MIN_STACK_LIP", MIN_STACK_LIP, "mm",
+        "--scale printable minimum: stack lip height",
+    ),
+    ConstantDoc(
+        "MIN_PATTERN_CELL", MIN_PATTERN_CELL, "mm",
+        "--scale printable minimum: side-pattern cell (else the wall goes solid)",
+    ),
+    ConstantDoc(
+        "MIN_DOVETAIL_WIDTH", MIN_DOVETAIL_WIDTH, "mm",
+        "--scale printable minimum: dovetail width",
+    ),
+    ConstantDoc(
+        "MIN_DOVETAIL_DEPTH", MIN_DOVETAIL_DEPTH, "mm",
+        "--scale printable minimum: dovetail depth",
+    ),
+    ConstantDoc(
+        "MIN_DOVETAIL_FLARE", MIN_DOVETAIL_FLARE, "mm",
+        "--scale printable minimum: dovetail flare",
+    ),
+    ConstantDoc(
+        "MIN_DETENT_DIA", MIN_DETENT_DIA, "mm",
+        "--scale printable minimum: snap detent diameter",
+    ),
+    ConstantDoc(
+        "MIN_DETENT_DEPTH", MIN_DETENT_DEPTH, "mm",
+        "--scale printable minimum: snap detent depth",
+    ),
+    ConstantDoc(
+        "TEST_CAN_CHAMFER", TEST_CAN_CHAMFER, "mm",
+        "end-edge chamfer on the --test-can (any scale) against elephant's foot",
+    ),
+    ConstantDoc(
+        "TEST_CAN_CHAMFER_MAX_FRACTION", TEST_CAN_CHAMFER_MAX_FRACTION,
+        "x can_dia", "test-can chamfer cap",
+    ),
+    ConstantDoc(
+        "JOINT_WIDTH", JOINT_WIDTH, "mm", "full-size segment dovetail width",
+    ),
+    ConstantDoc(
+        "JOINT_DEPTH", JOINT_DEPTH, "mm", "full-size segment dovetail depth",
+    ),
+    ConstantDoc(
+        "JOINT_FLARE", JOINT_FLARE, "mm", "full-size segment dovetail flare",
+    ),
+)
 
 
 def _padding_line(config: CanDispenserConfig) -> str:
@@ -590,6 +797,9 @@ SPEC = GeneratorSpec(
     build_and_export=build_and_export,
     summary=summary,
     precheck=precheck,
+    base_name=base_name,
+    resolved=resolved,
+    constants=CONSTANTS,
 )
 
 REGISTRY.register(SPEC)

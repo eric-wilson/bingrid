@@ -1,0 +1,9 @@
+{
+  "generator": "can",
+  "options": {
+    "type": "chunky",
+    "total_length": "16in",
+    "scale": "1/4",
+    "test_can": true
+  }
+}

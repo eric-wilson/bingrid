@@ -21,7 +21,8 @@ from ...config import (
 from ...exporter import ModelExporter
 from ...geometry import GridfinityPlate
 from ..registry import REGISTRY
-from ..schema import BoolStyle, GeneratorSpec, OptionSpec, OptionType
+from ..schema import BoolStyle, ConstantDoc, GeneratorSpec, OptionSpec, OptionType
+from ..settings import rnd
 
 OPTIONS = (
     # grid group
@@ -212,7 +213,34 @@ def build_and_export(
     config: GridConfig, args: Namespace, exporter: ModelExporter
 ) -> "list[Path]":
     model = GridfinityPlate(config).build()
-    return exporter.export(model, config, name=args.name)
+    return exporter.export(model, config, name=base_name(config, args, exporter))
+
+
+def base_name(config: GridConfig, args: Namespace, exporter: ModelExporter) -> str:
+    """The run's base output name (model files and ``.settings.json``)."""
+    return args.name or exporter.default_name(config)
+
+
+def resolved(config: GridConfig, args: Namespace) -> dict:
+    """Auto / derived values for the ``.settings.json`` ``resolved`` block."""
+    return {
+        "height": rnd(config.resolved_height),
+        "width": rnd(config.width),
+        "length": rnd(config.length),
+    }
+
+
+CONSTANTS = (
+    ConstantDoc(
+        "MIN_PARTIAL_OPENING", GridConfig.MIN_PARTIAL_OPENING, "mm",
+        "a partial cell keeps its socket only if its narrowest opening is at "
+        "least this wide; otherwise it is printed solid (a spacer)",
+    ),
+    ConstantDoc(
+        "CONNECTOR_MIN_RIB_WALL", GridConfig.CONNECTOR_MIN_RIB_WALL, "mm",
+        "minimum rib material left on each side of a dovetail connector slot",
+    ),
+)
 
 
 def summary(config: GridConfig, paths: "list[Path]") -> str:
@@ -232,6 +260,9 @@ SPEC = GeneratorSpec(
     build_and_export=build_and_export,
     summary=summary,
     precheck=None,
+    base_name=base_name,
+    resolved=resolved,
+    constants=CONSTANTS,
 )
 
 REGISTRY.register(SPEC)

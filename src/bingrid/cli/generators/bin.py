@@ -16,7 +16,8 @@ from ...config import BinConfig, GridfinityProfile
 from ...exporter import ModelExporter
 from ...geometry import GridfinityBin
 from ..registry import REGISTRY
-from ..schema import BoolStyle, GeneratorSpec, OptionSpec, OptionType
+from ..schema import BoolStyle, ConstantDoc, GeneratorSpec, OptionSpec, OptionType
+from ..settings import rnd
 
 OPTIONS = (
     # grid group
@@ -220,7 +221,7 @@ def build_and_export(
 ) -> "list[Path]":
     bin_ = GridfinityBin(config)
 
-    name = args.name or exporter.bin_default_name(config)
+    name = base_name(config, args, exporter)
     # --split-lip and --3mf both need the body/lip split; they may be requested
     # together (write both the two STLs AND the .3mf) or independently.
     # --3mf-paint is a separate single-mesh path (independent of the lip). When
@@ -241,6 +242,40 @@ def build_and_export(
     return paths
 
 
+def base_name(config: BinConfig, args: Namespace, exporter: ModelExporter) -> str:
+    """The run's base output name (model files and ``.settings.json``)."""
+    return args.name or exporter.bin_default_name(config)
+
+
+def resolved(config: BinConfig, args: Namespace) -> dict:
+    """Auto / derived values for the ``.settings.json`` ``resolved`` block."""
+    out = {
+        "height_units": config.height_units,
+        "overall_height": rnd(config.overall_height),
+        "width": rnd(config.width),
+        "length": rnd(config.length),
+        "inner_width": rnd(config.inner_width),
+        "inner_length": rnd(config.inner_length),
+        "lip_wall": rnd(config.resolved_lip_wall),
+    }
+    if config.color_band_enabled and config.paint_mode == "band":
+        out["color_band_start"] = rnd(config.resolved_color_band_start)
+    return out
+
+
+CONSTANTS = (
+    ConstantDoc(
+        "HEIGHT_UNIT", BinConfig.HEIGHT_UNIT, "mm",
+        "height of one Gridfinity height unit (--units counts these)",
+    ),
+    ConstantDoc(
+        "LIP_SEAT_RUN", BinConfig.LIP_SEAT_RUN, "mm",
+        "measured straight-seat run of the stacking lip; the auto --lip-wall "
+        "derives from it",
+    ),
+)
+
+
 def summary(config: BinConfig, paths: "list[Path]") -> str:
     lines = [
         f"Built gridfinity bin {config.grid_x}x{config.grid_y} "
@@ -258,6 +293,9 @@ SPEC = GeneratorSpec(
     build_and_export=build_and_export,
     summary=summary,
     precheck=precheck,
+    base_name=base_name,
+    resolved=resolved,
+    constants=CONSTANTS,
 )
 
 REGISTRY.register(SPEC)

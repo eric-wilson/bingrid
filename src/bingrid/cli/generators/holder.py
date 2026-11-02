@@ -30,7 +30,9 @@ from ...geometry import (
     StackingLipFeature,
 )
 from ..registry import REGISTRY
-from ..schema import BoolStyle, GeneratorSpec, OptionSpec, OptionType
+from ..schema import BoolStyle, ConstantDoc, GeneratorSpec, OptionSpec, OptionType
+from ..settings import rnd
+from . import bin as bin_gen
 
 OPTIONS = (
     # --- holder group ------------------------------------------------------
@@ -704,8 +706,48 @@ def build_and_export_named(
 def build_and_export(
     config: HolderConfig, args: Namespace, exporter: ModelExporter
 ) -> "list[Path]":
-    name = args.name or exporter.holder_default_name(config)
-    return build_and_export_named(config, args, exporter, name)
+    return build_and_export_named(
+        config, args, exporter, base_name(config, args, exporter)
+    )
+
+
+def base_name(config: HolderConfig, args: Namespace, exporter: ModelExporter) -> str:
+    """The run's base output name (model files and ``.settings.json``)."""
+    return args.name or exporter.holder_default_name(config)
+
+
+def resolved(config: HolderConfig, args: Namespace) -> dict:
+    """Auto / derived values for the ``.settings.json`` ``resolved`` block.
+
+    Sources: grid_x/grid_y/height_units/overall_height from ``config.bin``;
+    pocket_rows/pocket_cols are ``grid_rows``/``grid_cols``; a round pocket's
+    ``pocket_dia`` is ``config.pocket_dia`` (its square layout footprint is
+    ``pocket_w`` x ``pocket_d``).
+    """
+    b = config.bin
+    out = {
+        "grid_x": b.grid_x,
+        "grid_y": b.grid_y,
+        "height_units": b.height_units,
+        "overall_height": rnd(b.overall_height),
+        "pocket_rows": config.grid_rows,
+        "pocket_cols": config.grid_cols,
+        "pocket_count": config.pocket_count,
+        "pocket_shape": config.pocket_shape,
+        "pocket_w": rnd(config.pocket_w),
+        "pocket_d": rnd(config.pocket_d),
+    }
+    if config.pocket_shape == "round":
+        out["pocket_dia"] = rnd(config.pocket_dia)
+    out.update({
+        "clearance": rnd(config.resolved_clearance),
+        "proud": rnd(config.proud),
+        "pocket_depth": rnd(config.resolved_pocket_depth),
+        "leftover_x": rnd(config.leftover_x),
+        "leftover_y": rnd(config.leftover_y),
+        "lip_wall": rnd(b.resolved_lip_wall),
+    })
+    return out
 
 
 def summary(config: HolderConfig, paths: "list[Path]") -> str:
@@ -725,6 +767,23 @@ def summary(config: HolderConfig, paths: "list[Path]") -> str:
     return "\n".join(lines)
 
 
+CONSTANTS = bin_gen.CONSTANTS + (
+    ConstantDoc(
+        "FIT_PRESETS", dict(FIT_PRESETS), "mm/side",
+        "per-side pocket clearance for each --fit preset (--fit-clearance "
+        "overrides it)",
+    ),
+    ConstantDoc(
+        "SLIM_DEFAULTS", dict(_SLIM_DEFAULTS), None,
+        "values --slim applies to the options left at their default",
+    ),
+    ConstantDoc(
+        "MAX_HEIGHT_UNITS", _MAX_HEIGHT_UNITS, None,
+        "ceiling of the --height unit search (40 x 7 mm = 280 mm)",
+    ),
+)
+
+
 SPEC = GeneratorSpec(
     name="holder",
     help="Generate a generic pocket-holder Gridfinity bin.",
@@ -733,6 +792,9 @@ SPEC = GeneratorSpec(
     build_and_export=build_and_export,
     summary=summary,
     precheck=precheck,
+    base_name=base_name,
+    resolved=resolved,
+    constants=CONSTANTS,
 )
 
 REGISTRY.register(SPEC)

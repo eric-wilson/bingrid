@@ -22,7 +22,8 @@ from ... import batteries
 from ...config import HolderConfig
 from ...exporter import ModelExporter
 from ..registry import REGISTRY
-from ..schema import GeneratorSpec, OptionSpec, OptionType
+from ..schema import ConstantDoc, GeneratorSpec, OptionSpec, OptionType
+from ..settings import rnd
 from . import holder
 
 # Minimum pocket depth (mm) a coin cell keeps after the proud clamp, so even a
@@ -159,8 +160,43 @@ def precheck(args: Namespace) -> "str | None":
 def build_and_export(
     config: HolderConfig, args: Namespace, exporter: ModelExporter
 ) -> "list[Path]":
-    name = args.name or exporter.battery_default_name(config, args.type)
-    return holder.build_and_export_named(config, args, exporter, name)
+    return holder.build_and_export_named(
+        config, args, exporter, base_name(config, args, exporter)
+    )
+
+
+def base_name(config: HolderConfig, args: Namespace, exporter: ModelExporter) -> str:
+    """The run's base output name (model files and ``.settings.json``)."""
+    return args.name or exporter.battery_default_name(config, args.type)
+
+
+def resolved(config: HolderConfig, args: Namespace) -> dict:
+    """The preset-loaded item dims, then holder's resolved block (which has
+    the auto ``proud`` and the effective ``pocket_shape``)."""
+    out = {
+        "type": args.type,
+        "item_w": rnd(config.item_w),
+        "item_d": rnd(config.item_d),
+        "item_dia": rnd(config.item_dia),
+        "item_height": rnd(config.item_height),
+        "orientation": config.orientation,
+        "item_thickness": rnd(config.item_thickness),
+    }
+    out.update(holder.resolved(config, args))
+    return out
+
+
+CONSTANTS = holder.CONSTANTS + (
+    ConstantDoc(
+        "MIN_POCKET_DEPTH", MIN_POCKET_DEPTH, "mm",
+        "pocket depth a flat coin cell keeps after the proud clamp",
+    ),
+    ConstantDoc(
+        "POCKET_DEPTH_FRACTION", POCKET_DEPTH_FRACTION, "fraction",
+        "share of the cell's vertical extent sunk into the pocket when "
+        "--proud is auto (the rest stands proud to grab)",
+    ),
+)
 
 
 def _recover_type(config: HolderConfig) -> "str | None":
@@ -195,6 +231,9 @@ SPEC = GeneratorSpec(
     build_and_export=build_and_export,
     summary=summary,
     precheck=precheck,
+    base_name=base_name,
+    resolved=resolved,
+    constants=CONSTANTS,
 )
 
 REGISTRY.register(SPEC)

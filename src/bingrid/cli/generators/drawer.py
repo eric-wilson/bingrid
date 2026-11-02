@@ -21,6 +21,7 @@ from ...exporter import ModelExporter, _trim
 from ...geometry import GridfinityPlate
 from ..registry import REGISTRY
 from ..schema import BoolStyle, GeneratorSpec, OptionSpec, OptionType
+from ..settings import rnd
 from . import grid as grid_gen
 from .can import _parse_plate
 
@@ -114,10 +115,45 @@ def default_name(config: DrawerConfig) -> str:
     return f"drawer_{_trim(round(config.width, 1))}x{_trim(round(config.depth, 1))}mm"
 
 
+def base_name(config: DrawerConfig, args: Namespace, exporter: ModelExporter) -> str:
+    """The run's base output name (plates, layout and ``.settings.json``)."""
+    return args.name or default_name(config)
+
+
+def resolved(config: DrawerConfig, args: Namespace) -> dict:
+    """The plate layout for the ``.settings.json`` ``resolved`` block."""
+    plates = config.plates
+    return {
+        "drawer_width": rnd(config.width),
+        "drawer_depth": rnd(config.depth),
+        "grid_width": rnd(config.grid_width),
+        "grid_depth": rnd(config.grid_depth),
+        "full_x": config.full_x,
+        "full_y": config.full_y,
+        "fill_x": rnd(config.fill_x),
+        "fill_y": rnd(config.fill_y),
+        "plate_height": rnd(config.grid.resolved_height),
+        "plate_count": len(plates),
+        "plates": [
+            {
+                "label": p.label,
+                "col": p.col,
+                "row": p.row,
+                "x0": rnd(p.x0),
+                "y0": rnd(p.y0),
+                "cells": p.cells_desc,
+                "width": rnd(p.grid.width),
+                "length": rnd(p.grid.length),
+            }
+            for p in plates
+        ],
+    }
+
+
 def build_and_export(
     config: DrawerConfig, args: Namespace, exporter: ModelExporter
 ) -> "list[Path]":
-    base = args.name or default_name(config)
+    base = base_name(config, args, exporter)
     paths: "list[Path]" = []
     built: "list[tuple[str, object]]" = []
     for placement in config.plates:
@@ -156,6 +192,9 @@ SPEC = GeneratorSpec(
     build_and_export=build_and_export,
     summary=summary,
     precheck=precheck,
+    base_name=base_name,
+    resolved=resolved,
+    constants=grid_gen.CONSTANTS,
 )
 
 REGISTRY.register(SPEC)

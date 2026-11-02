@@ -157,6 +157,7 @@ def test_mode3_grid_defaults(app, monkeypatch, tmp_path):
 
 def test_mode3_bin_bare_subcommand_defaults(app, monkeypatch, tmp_path):
     # `bingrid bin` with NO option tokens routes through parse_args([spec.name]).
+    monkeypatch.chdir(tmp_path)  # the default-on settings file lands in tmp
     _force_non_tty(monkeypatch)
     captured = _capture_config(monkeypatch, "bin")
     rc = app.main(["bin"])
@@ -186,6 +187,7 @@ def test_mode1_with_no_input_is_noninteractive(app, monkeypatch, tmp_path):
 # --- No-hang guarantee ------------------------------------------------------
 
 def test_no_input_never_calls_prompter(app, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)  # the default-on settings file lands in tmp
     _force_non_tty(monkeypatch)
     import bingrid.cli.prompter as prompter
 
