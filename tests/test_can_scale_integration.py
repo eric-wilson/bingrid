@@ -153,8 +153,11 @@ def test_bbox_matches_scaled_config(mini):
     back = mini["insps"][1]
     assert back.extents[0] == pytest.approx(0.25 * cfg.layout.seg_length,
                                             abs=TOL)
-    # Unclamped can envelope really is 1/4 of the full-size can.
-    assert cfg.lane_bore - 2 * cfg.clearance == pytest.approx(66.0 * 0.25)
+    # Unclamped can envelope really is 1/4 of the full-size can, and the lane
+    # padding 1/4 of the full-size padding (no clamp).
+    assert cfg.lane_padding == pytest.approx(1.5 * 0.25)
+    assert cfg.lane_bore - 2 * cfg.clearance - cfg.lane_padding == \
+        pytest.approx(66.0 * 0.25)
 
 
 # --- 3. every solid feature >= MIN_PRINT_WALL -------------------------------

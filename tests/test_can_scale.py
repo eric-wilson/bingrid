@@ -141,7 +141,7 @@ def test_scaled_keeps_full_size_segment_count(app_mod, argv, count):
     assert cfg.layout == full
     assert full.segment_count == cfg.segment_count == count
     assert cfg.seg_length == pytest.approx(full.seg_length * 0.25)
-    assert cfg.slope_deg == full.slope_deg == 2.0
+    assert cfg.slope_deg == full.slope_deg == 3.0
     full_bases = [s.floor_base_z for s in _can().make_segments(full)]
     bases = [s.floor_base_z for s in _can().make_segments(cfg)]
     assert len(bases) == count
@@ -211,14 +211,18 @@ def test_clamped_values_meet_minimums_and_are_reported(app_mod):
 @pytest.mark.parametrize("fit", ["snug", "normal", "loose"])
 def test_clearances_unscaled(app_mod, fit):
     # Stacking stays on: its recess keeps the joint slab thick enough for the
-    # tab guard at every fit (--no-stack at 0.25 needs --fit snug).
+    # tab guard at every fit (--no-stack at 0.25 and 2 deg needs --fit snug).
     cfg = _cfg(app_mod, "--total-length", "16in", "--fit", fit,
                "--scale", "0.25")
     c = FIT_PRESETS[fit]
     assert cfg.clearance == c
     assert cfg.joint.connector.clearance == c
-    assert cfg.lane_bore == pytest.approx(cfg.can_dia + 2 * c)
-    assert cfg.lane_width == pytest.approx(cfg.can_length + 2 * c)
+    # The lane padding scales truly (x S, no clamp) on top of the full-size
+    # clearance: 1.5 * 0.25 = 0.375 mm per side.
+    pad = 0.375
+    assert cfg.lane_padding == pytest.approx(pad)
+    assert cfg.lane_bore == pytest.approx(cfg.can_dia + 2 * c + pad)
+    assert cfg.lane_width == pytest.approx(cfg.can_length + 2 * (c + pad))
     assert cfg.stack_recess == pytest.approx(cfg.stack_lip + c)
 
 
@@ -337,8 +341,10 @@ def test_dovetail_fit_guard_skips_single_piece(app_mod):
 
 
 def test_no_stack_tab_guard_hint(app_mod, tmp_path, capsys):
+    # At the 3 deg default the 1/4 --no-stack slab is thick enough; the old
+    # 2 deg slope still trips the tab guard and shows the hint.
     rc = app_mod.main(["can", "--total-length", "16in", "--scale", "0.25",
-                       "--no-stack", "--no-input",
+                       "--no-stack", "--slope-deg", "2", "--no-input",
                        "--output-dir", str(tmp_path)])
     assert rc == 2
     out = capsys.readouterr().out
@@ -346,8 +352,11 @@ def test_no_stack_tab_guard_hint(app_mod, tmp_path, capsys):
     assert ("or keep stacking on (its recess thickens the joint slab), or use "
             "--fit snug; or raise --scale") in out
     cfg = _cfg(app_mod, "--total-length", "16in", "--scale", "0.25",
-               "--no-stack", "--fit", "snug")
+               "--no-stack", "--slope-deg", "2", "--fit", "snug")
     assert cfg.segment_count == 2
+    default = _cfg(app_mod, "--total-length", "16in", "--scale", "0.25",
+                   "--no-stack")
+    assert default.segment_count == 2
 
 
 def test_full_size_layout_must_be_valid(app_mod, tmp_path, capsys):
@@ -384,13 +393,15 @@ def test_scaled_summary_lines(app_mod):
     assert "capacity 5" not in text
     assert "lane holds 5 test cans of dia 16.5 mm" in lines[2]
     assert "printed: 2 segments @ 50.8 mm" in lines[2]
-    assert lines[3].startswith("  slope 2 deg (unchanged by scale), side "
+    assert lines[3].startswith("  slope 3 deg (unchanged by scale), side "
                                "pattern hex, joint: dovetail (snap-detent)")
     assert lines[4] == "  printable minimums applied:"
     assert "    wall 0.5 -> 0.8 mm (MIN_PRINT_WALL)" in lines
     assert "    detent dia 1 -> 1.5 mm (MIN_DETENT_DIA)" in lines
     assert ("  clearances kept full-size: 0.40 mm (fit normal: lane, dovetail, "
             "stack recess)") in lines
+    assert ("  lane padding 1.5 mm/side (0.375 at 1/4 scale) + fit 0.40 -> "
+            "lane width 30.30 mm, lane bore 17.68 mm") in lines
     assert lines[-1] == "  wrote a.stl"
 
 

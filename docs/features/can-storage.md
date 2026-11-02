@@ -2,7 +2,8 @@
 
 **Status:** ✅ shipped (sloped-shoebox rework: X-frame config + geometry,
 `--slope-deg` / `--side-pattern` CLI, flat-top equal-height segments,
-floor-slab drop-in dovetail only when split).
+floor-slab drop-in dovetail only when split; `--lane-padding` dented-can
+allowance and the 3° default slope).
 
 ## Idea
 
@@ -135,7 +136,7 @@ whole-shelf slope rise** — still comfortably under the bed for soda-class cans
 - **Single-lane horizontal shoe-box** gravity dispenser: one lane, cans lying on
   their sides rolling front-to-back, **load and dispense from the front**. No
   multi-lane, no top loader in v1.
-- **Sloped solid floor** (`--slope-deg`, default `2.0°`), **front lip**, **back
+- **Sloped solid floor** (`--slope-deg`, default `3.0°`), **front lip**, **back
   stop**, **open patterned side walls** (`--side-pattern hex|slots|solid`,
   default `hex`), and a **stackable top** (`--stack`/`--no-stack`).
 - **Parametric from can diameter + length**, via raw `--can-dia` /
@@ -172,7 +173,7 @@ A **solid, watertight** bottom that tilts down toward the **front** so cans roll
 forward. It carries **no pattern** — it is the rolling surface, so it must be
 smooth and continuous.
 
-- Slope angle `--slope-deg`, **default `2.0°`**, exposed and tunable. The floor
+- Slope angle `--slope-deg`, **default `3.0°`**, exposed and tunable. The floor
   top surface rises from the front to the back at this angle: over one segment
   of length `seg_length`, the back is higher than the front by
   `slope_rise_x = seg_length · tan(radians(slope_deg))`.
@@ -185,13 +186,14 @@ smooth and continuous.
   floor top, and the per-segment slope rise `slope_rise_x` is added on top so the
   channel stays `lane_bore` tall everywhere from the front edge to the back edge.
   (Measuring perpendicular to the ramp would differ from the vertical bore by
-  `cos(slope_deg)` ≈ 0.9994 at 2° (≈ 0.996 at 5°) — below tessellation tolerance — so the vertical
+  `cos(slope_deg)` ≈ 0.9986 at 3° (≈ 0.996 at 5°) — below tessellation tolerance — so the vertical
   convention is both simpler and effectively exact at the shallow design slopes.)
 - A gentle slope (a few degrees) is enough to overcome rolling friction without
-  the cans slamming the lip. **`2.0°` is the low-profile default** (it keeps
-  the shelf short: soda 16in ≈ 87 mm tall vs ≈ 108 mm at 5°); if cans stall on
-  your print (rough first layers, light/dented cans), raise `--slope-deg`
-  (e.g. `3`). Bounded to a sane range (`0 < slope_deg < 30`, see validation) so
+  the cans slamming the lip. **`3.0°` is the default** (user-approved after
+  the 1/4-scale test prints; soda 16in ≈ 96 mm tall, ≈ 87 mm at the old 2°
+  with no lane padding, ≈ 110 mm at 5°); `--slope-deg 2` keeps the shelf
+  lower, and if cans stall on your print (rough first layers, light/dented
+  cans) raise it further (e.g. `4`). Bounded to a sane range (`0 < slope_deg < 30`, see validation) so
   the floor can never be flat, invert, or go vertical.
 
 ### Continuous ramp across segments (Finding 2 — locked model)
@@ -237,17 +239,18 @@ exactly `lane_bore` of clearance at its back; segments further forward have
 extra headroom over the cans (harmless — cans load from the front). The
 alternative (each segment `floor_base_z` taller with its own top) was rejected
 because the stepped tops would leave a second split shelf misaligned by one
-`slope_rise_x` (~7.1 mm for 16in soda at the 2° default, ~17.8 mm at 5°) at
+`slope_rise_x` (~10.6 mm for 16in soda at the 3° default, ~17.8 mm at 5°) at
 every seam. A single piece has `shelf_height == outer_height`. Equivalently
 `shelf_height = floor_slab + lane_bore + top_rail + total_length · tan(slope_deg)`,
 where `floor_slab = wall + stack_recess` (`stack_recess = stack_lip + clearance`
 with stack on, 0 with `--no-stack`).
-Worked at the 2° default (soda, stack on; the built part adds the 2 mm stack lip):
-200 mm single `shelf_height ≈ 80.2 mm` before the front-opening auto-grow,
-83.7 mm after it (part ≈ 85.7 mm; see "Front opening"), 16in `≈ 87.4 mm` on
-both segments (part ≈ 89.4 mm), 22in `≈ 92.7 mm` on all three (part ≈ 94.7 mm)
-— well within the P1S Z. (At an explicit `--slope-deg 5`: 16in ≈ 108.8 mm,
-22in ≈ 122.1 mm.) The
+Worked at the 3° default with the 1.5 mm lane padding (soda, stack on; the
+built part adds the 2 mm stack lip): 200 mm single `shelf_height ≈ 85.18 mm`
+before the front-opening auto-grow, 85.2 mm after it (part ≈ 87.2 mm; see
+"Front opening"), 16in `≈ 96.0 mm` on both segments (part ≈ 98.0 mm), 22in
+`≈ 104.0 mm` on all three (part ≈ 106.0 mm) — well within the P1S Z. (At the
+old 2° with no padding: 83.7 / 87.4 / 92.7 mm. At an explicit `--slope-deg 5`
+with `--lane-padding 0`: 16in ≈ 108.8 mm, 22in ≈ 122.1 mm.) The
 summary and README call the segments **"identical footprint, slope-offset
 floor"**, never "interchangeable."
 
@@ -263,7 +266,7 @@ remove** the front can (retain, don't trap).
   diameter** (0.3 × the radius): soda 9.9 mm, chunky 11.7 mm. Why that is
   enough: a can resting against a lip of height `h` only climbs it once the
   floor slope passes `arccos(1 − h/r)`, which is ≈ 45° at `h = 0.3·r`, far
-  above the 2° default and above the 30° maximum `--slope-deg`. (It was 0.30
+  above the 3° default and above the 30° maximum `--slope-deg`. (It was 0.30
   until the front-opening fix below; any value in the open range `(0, 0.5)`
   retains a resting cylinder.) `--lip-height H` overrides the rule (mm at full
   size, × S under `--scale`, still clamped to `MIN_FRONT_LIP` there); it must
@@ -301,26 +304,34 @@ single piece.
   + lane_bore]`: the roof underside, or the front piece's male top-dovetail
   pad if a very short piece puts it in that range.
 - **Invariant:** `front_opening_z ≥ front_opening_required = can_dia +
-  clearance + FRONT_OPENING_MARGIN` (`FRONT_OPENING_MARGIN = 1.0 mm`; under
-  `--scale` `can_dia` is × S, the clearance and the margin stay full-size).
+  clearance + lane_padding + FRONT_OPENING_MARGIN` (`FRONT_OPENING_MARGIN =
+  1.0 mm`; under `--scale` `can_dia` and `lane_padding` are × S, the clearance
+  and the margin stay full-size). The padding is folded in so a dented can
+  that needs the padded lane still lifts out over the lip.
   Checked in `__post_init__`, so it cannot regress.
 - **Auto-grow:** when the lip leaves less than that (short single pieces, a
   tall `--lip-height`, `--scale` clamps), `shelf_height` grows by exactly the
   shortfall (`front_opening_extra`), never more. Every segment of a split
   shelf shares `shelf_height`, so they grow together and still stack. The
   growth is inside the height-vs-plate guard.
-- **Summary:** `front opening 81.3 mm for a 78.4 mm can + clearance (lip 11.7
-  mm, needs >= 79.4 mm to lift the can out)`, plus `, shelf raised N mm so the
-  can lifts out over the lip` when it grew.
+- **Summary:** `front opening 89.9 mm for a 79.9 mm can + clearance + padding
+  (lip 11.7 mm, needs >= 80.9 mm to lift the can out)`, plus `, shelf raised N
+  mm so the can lifts out over the lip` when it grew.
+
+At the 3° default with the 1.5 mm lane padding (the 2°, no-padding values from
+the front-opening fix in parentheses):
 
 | shelf | lip | front opening | needs | growth | shelf_height |
 |---|---|---|---|---|---|
-| 16in chunky | 11.7 (was 23.4) | 81.3 (was 69.6) | 79.4 | 0 | 99.4 |
-| 16in chunky 1/4 | 2.93 (was 5.85) | 21.65 (was 18.72) | 20.9 | 0 | 27.37 |
-| 22in soda | 9.9 (was 19.8) | 76.4 (was 66.5) | 67.4 | 0 | 92.7 |
-| 200 mm soda single | 9.9 (was 19.8) | 67.4 (was 54.0) | 67.4 | 3.52 | 83.7 (was 80.2) |
-| 16in soda / soup_small | 9.9 | 71.1 | 67.4 | 0 | 87.4 |
-| 16in tall | 12.45 | 85.5 | 84.4 | 0 | 104.4 |
+| 16in chunky | 11.7 | 89.9 (81.3) | 80.9 (79.4) | 0 | 108.0 (99.4) |
+| 16in chunky 1/4 | 2.93 | 23.07 (21.65) | 21.27 (20.9) | 0 | 28.8 (27.37) |
+| 22in soda | 9.9 | 87.7 (76.4) | 68.9 (67.4) | 0 | 104.0 (92.7) |
+| 200 mm soda single | 9.9 | 68.9 (67.4) | 68.9 (67.4) | 0.02 (3.52) | 85.2 (83.7) |
+| 16in soda / soup_small | 9.9 | 79.7 (71.1) | 68.9 (67.4) | 0 | 96.0 (87.4) |
+| 16in tall | 12.45 | 94.15 (85.5) | 85.9 (84.4) | 0 | 113.0 (104.4) |
+
+(The old 0.30 lip — 23.4 / 5.85 / 19.8 mm — left 69.6 / 18.72 / 66.5 / 54.0 mm
+on the first four rows at 2°.)
 
 An integration test (`tests/test_can_front_opening_integration.py`) lays the
 real test can on its side as the lead can resting against the lip of the
@@ -328,6 +339,69 @@ un-rotated front piece, lifts it straight up by the lip height + 0.25 mm and
 slides it out past `x < 0`; the exact swept volume and sampled poses never
 touch the shelf (16in chunky full size and 1/4, 200 mm soda single). On the
 old 0.30 lip the same sweep overlaps the shelf by 529 mm³ at 1/4 scale.
+
+### Lane padding (`--lane-padding`)
+
+**Why.** The user's 1/4-scale test prints held the test cans a little snug.
+Real cans are not perfect cylinders: a dented, bulged or slightly crushed can
+in a lane sized to the nominal can + fit clearance can bind against a side
+wall or the roof and jam the whole column. `--lane-padding P` (mm **per side
+at full size**, default `LANE_PADDING_DEFAULT = 1.5`) adds a design allowance
+for that. It is **separate from the fit clearance** and stacks on top of it.
+
+**Where it goes.**
+
+- **Width (Y): both sides.** `lane_width = can_length + 2·(clearance +
+  lane_padding)`. A dented can end has room on either wall.
+- **Height (Z): once, above the can.** The can rests on the floor, so the
+  padding is only needed overhead: `lane_bore = can_dia + 2·clearance +
+  lane_padding`. It is folded into the front opening too: `front_opening_required
+  = can_dia + clearance + lane_padding + FRONT_OPENING_MARGIN`.
+- **Roll axis (X, can to can): none.** `pitch_x = can_dia + clearance` is
+  unchanged. Rolling cans just touch each other; padding there would only cost
+  capacity. Capacity is therefore unchanged by the padding (16in chunky holds 5
+  with or without it).
+
+Everything derived from `lane_width` / `lane_bore` follows: `outer_width` and
+the cross-section / height-vs-plate guards, `outer_height` / `shelf_height`
+(flat top, front-opening auto-grow), stack lip / recess and both dovetails
+(placed from the shell), the top pad, the side-pattern field and keepouts, the
+finger notch (its nominal lead-can centre is `lane_bore / 2` behind the lip and
+over the floor) and the single-piece wedge lip, and the Gridfinity `base_bin`
+(from `outer_width`).
+
+**Scaled vs unscaled.** Under `--scale S` the padding scales **truly**:
+`padding_at_scale = lane_padding · S`, with **no printable-minimum clamp**. The
+user wants a miniature to show the same proportions as the real shelf, and 1.5
+mm per side on a 1/4 model would look (and behave) like 6 mm at full size. The
+fit clearance is different: it is printer tolerance, not design proportion, so
+it stays full-size (see "Scaled prototypes"). At 1/4 scale the default is
+`0.375 mm padding + 0.40 mm fit = 0.775 mm` per side.
+
+**`--test-can` is not padded.** The test can stays the exact (scaled) can, so
+in a padded lane it visibly has more play — that play is the padding.
+
+**Validation.** `--lane-padding` must be `>= 0` and at most
+`LANE_PADDING_MAX_FRACTION · can_dia` (`0.25`, e.g. 16.5 mm for soda), else
+exit 2 with `--lane-padding must be >= 0 mm` / `--lane-padding P mm is too
+large for a D mm can (max M mm = 0.25 x the diameter); lower --lane-padding`.
+`--lane-padding 0` reproduces the pre-padding lane exactly.
+
+**Summary.** `lane padding 1.5 mm/side + fit 0.40 -> lane width 129.80 mm, lane
+bore 80.30 mm` (16in chunky); scaled: `lane padding 1.5 mm/side (0.375 at 1/4
+scale) + fit 0.40 -> lane width 33.05 mm, lane bore 20.68 mm`.
+
+| build | lane width | lane bore | padding at scale | shelf_height (was: 2°, no padding) |
+|---|---|---|---|---|
+| 16in chunky | 129.80 | 80.30 | 1.5 | 108.0 (99.39) |
+| 16in chunky 1/4 | 33.05 | 20.68 | 0.375 | 28.8 (27.37) |
+| 200 mm soda single | 118.80 | 68.30 | 1.5 | 85.2 (83.7) |
+
+`tests/test_can_lane_padding.py` pins the formulas, validation, scaling and
+summary; `tests/test_can_lane_padding_integration.py` places the real test can
+as the lead can in the assembled front piece and brackets the measured gap to
+each side wall (`clearance + padding_at_scale`) and to the roof (`>= clearance
++ padding`) at full size and 1/4 scale.
 
 ### Back stop
 
@@ -404,15 +478,16 @@ accordingly.
 | property | formula | meaning |
 |---|---|---|
 | `clearance` | `FIT_PRESETS[fit]` | per-side lane/joint clearance, mm (snug 0.25 / normal 0.40 / loose 0.60) |
-| `lane_bore` | `can_dia + 2·clearance` | the channel diameter the can rolls in (its resting envelope), measured **vertically** (Z) |
-| `lane_width` | `can_length + 2·clearance` | **lane width = can length + clearance** (Y, one can lying across the lane) |
+| `lane_padding` | `--lane-padding` (default 1.5; × S under `--scale`, no clamp) | per-side dented-can allowance, mm (see "Lane padding") |
+| `lane_bore` | `can_dia + 2·clearance + lane_padding` | the channel height the can rolls in (its resting envelope + the padding once, above the can), measured **vertically** (Z) |
+| `lane_width` | `can_length + 2·(clearance + lane_padding)` | **lane width = can length + clearance + padding on both sides** (Y, one can lying across the lane) |
 | `outer_width` | `lane_width + 2·wall` | shell **Y** (bounded by `plate.usable_y`) |
 | `top_rail` | `wall` | solid top rail / stack-lip land, Z (a named term, not "rail allowance") |
 | `slope_rise_x` | `seg_length · tan(radians(slope_deg))` | **per-segment** Z gained front→back over one segment (folds the ramp into the shell height) |
 | `outer_height` | `wall + lane_bore + top_rail + slope_rise_x` | shell **Z** = floor slab (`wall`) + vertical can envelope (`lane_bore`) + top rail (`wall`) + per-segment slope rise (`slope_rise_x`). The stack lip sits **on** the top rail and does not add height. |
-| `pitch_x` | `can_dia + clearance` | **roll-axis pitch = can diameter + clearance** (X, center-to-center of adjacent cans rolling single file) |
+| `pitch_x` | `can_dia + clearance` | **roll-axis pitch = can diameter + clearance** (X, center-to-center of adjacent cans rolling single file; no lane padding) |
 | `front_lip_z` | `clamp(can_dia·0.15, 6.0, can_dia·0.5)` (or `--lip-height`) | front retaining lip height (Z), capped at the can radius |
-| `front_opening_z` | lip top → lowest solid over the front can path | ≥ `can_dia + clearance + 1.0`; `shelf_height` auto-grows by the shortfall (`front_opening_extra`) |
+| `front_opening_z` | lip top → lowest solid over the front can path | ≥ `can_dia + clearance + lane_padding + 1.0`; `shelf_height` auto-grows by the shortfall (`front_opening_extra`) |
 | `front_lip_base_x` | `wall` | the lip's **roll-axis footprint** (X): the lip is the solid un-cut front wall, so the roll run it consumes is one wall thickness |
 
 `outer_height` has **exactly one** formula (`wall + lane_bore + top_rail +
@@ -429,14 +504,15 @@ and back: `N` cans lying single file occupy `N · pitch_x` of usable roll run.
 `lane_width` sets the one-can-wide lane across Y. These two formulas are the
 reworked capacity math and each gets a dedicated unit test.
 
-**Finding 1 worked check (single-segment soda, 2° default):** the 200 mm
-single-piece soda shelf has `seg_length = 200`, so `slope_rise_x = 200·tan(2°) ≈
-6.98 mm`; `outer_height = floor_slab + lane_bore + top_rail + slope_rise_x = 4.4 + 66.8
-+ 2.0 + 6.98 ≈ 80.2 mm` (stack on: `floor_slab = 2.0 + 2.4`), well under
-`usable_min = 236`. For the 16in front segment (`seg_length = 203.2`):
-`slope_rise_x ≈ 7.10 mm`, `outer_height ≈ 80.3 mm`, and the shared
-`shelf_height ≈ 87.4 mm` — still "fits easily" (at 5° the same figures are
-17.77 / 91.0 / 108.8 mm). The integration `extents`
+**Finding 1 worked check (single-segment soda, 3° default, 1.5 mm padding):**
+the 200 mm single-piece soda shelf has `seg_length = 200`, so `slope_rise_x =
+200·tan(3°) ≈ 10.48 mm`; `outer_height = floor_slab + lane_bore + top_rail +
+slope_rise_x = 4.4 + 68.3 + 2.0 + 10.48 ≈ 85.18 mm` (stack on: `floor_slab =
+2.0 + 2.4`; `lane_bore = 66 + 0.8 + 1.5`), well under `usable_min = 236`. For
+the 16in front segment (`seg_length = 203.2`): `slope_rise_x ≈ 10.65 mm`,
+`outer_height ≈ 85.3 mm`, and the shared `shelf_height ≈ 96.0 mm` — still
+"fits easily" (at 5° with `--lane-padding 0` the same figures are 17.77 / 91.0
+/ 108.8 mm). The integration `extents`
 assertion (below) checks the Z extent against the slope-inclusive
 `shelf_height`, **not** against `wall + lane_bore + top_rail` alone.
 
@@ -520,7 +596,8 @@ clamp(9.9, 6.0, 33.0) = 9.9`.
 - `--total-length 16in` → `406.4 mm` → `usable_seg_len = usable_x = 236`,
   `segment_count = ceil(406.4/236) = 2`, `seg_length = 203.2 mm` each (≤ 236 ✓).
   `capacity = floor((406.4 − 4.0)/66.4) = floor(402.4/66.4) = floor(6.06…) = 6`;
-  nominal split `~3` per segment. `shelf_height ≈ 87.4 mm` at 2° (≤ 236 ✓).
+  nominal split `~3` per segment. `shelf_height ≈ 96.0 mm` at the 3° default
+  with 1.5 mm lane padding (≈ 87.4 mm at 2°, no padding; ≤ 236 ✓).
 - `--total-length 22in` → `558.8 mm` → `segment_count = ceil(558.8/236) = 3`,
   `seg_length == pytest.approx(186.266…) mm` each (≤ 236 ✓);
   `capacity = floor((558.8 − 4.0)/66.4) = floor(554.8/66.4) = floor(8.35…) = 8`.
@@ -641,6 +718,11 @@ back (the slab thickens up the shelf). `bottom_z = 0.0` is a derived property
 > `base_overlap` into the flat bottom directly (steps 2–4 below, step 1
 > dropped). The pad description that follows is the original design rationale
 > for a sloped underside and is kept for history.
+>
+> The footed front piece rounds only its **top** two X-running shell corners:
+> the foot covers the bottom corners, and a bottom fillet there met the foot's
+> corner cones near-tangentially, leaving an invalid, non-watertight solid at
+> some widths (found on the padded 16in soda lane, `outer_width = 122.8`).
 
 **`--gridfinity-base` reconciled with the slope (specified exactly, matching the
 shipped bridge mechanism).** The Gridfinity foot needs a **flat datum** to mate a
@@ -769,7 +851,8 @@ Feature classes and responsibilities (all in use-orientation):
    sign/shrink (do not re-apply it). The male tab is undersized by
    `connector.clearance` per side for a slide fit. The tab is shortest at the
    first seam: `joint_tab_height = floor_slab + slope_rise_x − wall −
-   clearance` (≈ 9.1 mm 16in / 8.5 mm 22in soda at 2°). A split dovetail shelf
+   clearance` (≈ 12.6 mm 16in / 11.8 mm 22in soda at the 3° default; 9.1 / 8.5
+   mm at 2°). A split dovetail shelf
    whose `joint_tab_height < detent_dia` is rejected with `"slope too shallow
    for the dovetail joint; raise --slope-deg"`, so the
    joint and its detent are never silently dropped. Every segment exports as **one** connected
@@ -845,8 +928,9 @@ raw-dims flags, so precheck/build_config never inspect raw argv.
 | 6 | `plate` | `--plate` | STR | `256x256` | — | — | printer bed `WxD` in mm (default Bambu Lab P1S) |
 | 7 | `plate_margin` | `--plate-margin` | FLOAT | `10.0` | — | — | keep-out margin per side, mm |
 | 8 | `wall` | `--wall` | FLOAT | `2.0` | — | — | shell/floor wall thickness, mm |
-| 9 | `slope_deg` | `--slope-deg` | FLOAT | `5.0` | — | — | floor slope toward the front, degrees (cans roll forward); `0 < slope_deg < 30` |
+| 9 | `slope_deg` | `--slope-deg` | FLOAT | `3.0` | — | — | floor slope toward the front, degrees (cans roll forward); `0 < slope_deg < 30` (default: 3.0) |
 | 10 | `fit` | `--fit` | CHOICE | `normal` | `("snug","normal","loose")` | — | clearance preset: snug 0.25 / normal 0.40 / loose 0.60 mm (lane + joint) |
+| 10a | `lane_padding` | `--lane-padding` | FLOAT | `1.5` (`LANE_PADDING_DEFAULT`) | — | — | extra lane room for dented/bulged cans, mm per side at full size (both sides of the width, once above the can; scales truly with `--scale`, unlike the fit clearance); `>= 0` and `<= 0.25 × can_dia` (see "Lane padding (`--lane-padding`)") |
 | 11 | `side_pattern` | `--side-pattern` | CHOICE | `hex` | `("hex","slots","solid")` | — | side-wall cutout pattern: honeycomb `hex` (default), vertical `slots`, or `solid` full walls |
 | 11a | `lip_height` | `--lip-height` | FLOAT | `None` (auto) | — | — | front lip height, mm at full size (× S under `--scale`, `MIN_FRONT_LIP` clamp kept); > 0 and below the can radius; the shelf auto-grows if the can could not lift out over it (default: `clamp(0.15·can_dia, 6, 0.5·can_dia)`; see "Front opening") |
 | 11b | `scale` | `--scale` | STR | `"1"` | — | — | working-miniature scale, `0 < S <= 1` (`0.25` or `1/4`); layout stays full-size (see "Scaled prototypes (`--scale`)") |
@@ -947,18 +1031,19 @@ literal `custom`:
 Built can dispenser: chunky (dia 78 x len 126 mm)
   total length 406.4 mm, 2 segments @ 203.2 mm each (identical footprint, slope-offset floor)
   capacity 5 cans overall (~3 per segment, nominal split)
-  slope 2 deg, side pattern hex, joint: dovetail (snap-detent) + top dovetail, stack: on, gridfinity base: off
-  front opening 81.3 mm for a 78.4 mm can + clearance (lip 11.7 mm, needs >= 79.4 mm to lift the can out)
-  finger cutouts: on (front piece, both side walls, 54.4 x 41.4 mm notch open to the front edge)
+  slope 3 deg, side pattern hex, joint: dovetail (snap-detent) + top dovetail, stack: on, gridfinity base: off
+  lane padding 1.5 mm/side + fit 0.40 -> lane width 129.80 mm, lane bore 80.30 mm
+  front opening 89.9 mm for a 79.9 mm can + clearance + padding (lip 11.7 mm, needs >= 80.9 mm to lift the can out)
+  finger cutouts: on (front piece, both side walls, 56 x 42.1 mm notch open to the front edge)
   top dovetail: 6 mm pad under the roof at each seam (no detent)
   print orientation: on-end (rotated at export; built in use frame)
-    seg1of2: stands on its open front end, dovetail tabs up (print bbox 101.4 x 130.8 x 209.2 mm)
-    seg2of2: stands on its back wall (print bbox 101.4 x 130.8 x 203.2 mm)
+    seg1of2: stands on its open front end, dovetail tabs up (print bbox 110.0 x 133.8 x 209.2 mm)
+    seg2of2: stands on its back wall (print bbox 110.0 x 133.8 x 203.2 mm)
   wrote .output/can_chunky_406mm_seg1of2.stl
   …
 ```
 
-The front-opening, grip and orientation lines come after the slope line (after the "clearances
+The lane-padding, front-opening, grip and orientation lines come after the slope line (after the "clearances
 kept full-size" line in the scaled summary) and always before the "wrote"
 lines. A `flat` (or Gridfinity-forced-flat) piece adds `note: flat prints need
 support under the top tab, the roof and the finger-notch ceiling` (parts that do
@@ -1034,7 +1119,9 @@ across the seams.
 **Everything scales uniformly, including the slope.** Lengths, the can lane,
 heights, lip height, back stop, pattern cells, dovetail, detent and stack lip are
 all `x S`. Uniform scaling preserves angles, so **the slope angle is unchanged**
-(2° stays 2°) while the rise and the shelf height scale with S.
+(3° stays 3°) while the rise and the shelf height scale with S. The lane
+padding scales truly too (`lane_padding · S`, no minimum; see "Lane
+padding").
 
 **Printable minimums (the "working" part).** The miniature is not an exact
 copy. Every feature is `x S` and then clamped to a named minimum in `config.py`
@@ -1043,7 +1130,8 @@ copy. Every feature is `x S` and then clamped to a named minimum in `config.py`
 | Feature | Rule | Constant |
 |---|---|---|
 | wall (shell wall, floor over the recess/socket, top rail, back stop, front-lip thickness, corner fillet) | `max(wall*S, 0.8)` | `MIN_PRINT_WALL = 0.8` (2 x nozzle) |
-| front lip height | `min(max(lip*S, 1.5), can radius)`; the can-radius cap wins (a taller lip traps the can). The front-opening invariant then runs at the scaled can + full-size clearance + `FRONT_OPENING_MARGIN` (not scaled) and grows the height if needed | `MIN_FRONT_LIP = 1.5` |
+| front lip height | `min(max(lip*S, 1.5), can radius)`; the can-radius cap wins (a taller lip traps the can). The front-opening invariant then runs at the scaled can + full-size clearance + scaled padding + `FRONT_OPENING_MARGIN` (not scaled) and grows the height if needed | `MIN_FRONT_LIP = 1.5` |
+| lane padding | `lane_padding*S`, **no clamp** (a design proportion, not printer tolerance) | — |
 | stack lip | `max(lip*S, 0.8)`; recess = lip + clearance, slab = wall + recess | `MIN_STACK_LIP = 0.8` |
 | stack lug inset | `max(4*S, wall + clearance + 0.8)` (keeps a 0.8 mm flat bearing strip past the wall) | `MIN_PRINT_WALL` |
 | pattern cell (hex flat / slot width) | `max(12*S, 3.0)` (the pattern is coarsened) | `MIN_PATTERN_CELL = 3.0` |
@@ -1059,7 +1147,9 @@ normal 0.40 / loose 0.60 mm). Clearance is a property of the printer's
 tolerance, not of the design's proportions, so the pieces still slide, snap,
 stack and roll a scaled test can (a can `S x` the real one). Because clearances
 and printable minimums do not shrink, the miniature lane can hold fewer scaled
-test cans than the full shelf holds real cans; the summary prints both.
+test cans than the full shelf holds real cans; the summary prints both. (The
+lane padding is the exception that does scale — it is a design allowance for
+dented cans, not tolerance.)
 
 **Side pattern fallback.** After coarsening, the factory counts the cells the
 geometry will actually cut on every segment (the same placement code the
@@ -1074,8 +1164,8 @@ one new guard for split shelves: the dovetail must fit the scaled cross-section
 with 0.8 mm each side. A failure exits 2 with the guard's message prefixed and an
 extra hint, e.g. `--scale 0.05: slope too shallow for the dovetail joint; raise
 --slope-deg; or raise --scale`. With `--no-stack` the floor slab loses the recess
-depth, so the dovetail tab is thinner: 16in soda at 0.25 only builds with
-`--fit snug`, and the error adds `or keep stacking on (its recess thickens the
+depth, so the dovetail tab is thinner: at `--slope-deg 2` 16in soda at 0.25
+only builds with `--fit snug` (the 3° default builds), and the error adds `or keep stacking on (its recess thickens the
 joint slab), or use --fit snug`. Raising `--slope-deg` also works but moves the
 prototype away from the real shelf.
 
@@ -1092,8 +1182,8 @@ yourself.
 ```
 Built can dispenser: soda (dia 66 x len 115 mm) -- 1/4-scale prototype
   1/4-scale prototype of a 406.4 mm shelf, 2 pieces as at full size (layout computed at full size)
-  full size: 2 segments @ 203.2 mm, capacity 6 cans; printed: 2 segments @ 50.8 mm, height 23.6 mm, lane holds 5 test cans of dia 16.5 mm (clearances full-size)
-  slope 2 deg (unchanged by scale), side pattern hex, joint: dovetail (snap-detent), stack: on, gridfinity base: off
+  full size: 2 segments @ 203.2 mm, capacity 6 cans; printed: 2 segments @ 50.8 mm, height 25.8 mm, lane holds 5 test cans of dia 16.5 mm (clearances full-size)
+  slope 3 deg (unchanged by scale), side pattern hex, joint: dovetail (snap-detent) + top dovetail, stack: on, gridfinity base: off
   printable minimums applied:
     wall 0.5 -> 0.8 mm (MIN_PRINT_WALL)
     stack lip 0.5 -> 0.8 mm (MIN_STACK_LIP)
@@ -1106,7 +1196,11 @@ Built can dispenser: soda (dia 66 x len 115 mm) -- 1/4-scale prototype
     joint cap 1.5 -> 2.8 mm (dovetail depth + MIN_PRINT_WALL)
     detent dia 1 -> 1.5 mm (MIN_DETENT_DIA)
     detent depth 0.25 -> 0.4 mm (MIN_DETENT_DEPTH)
+    top pad 1.5 -> 2.4 mm (MIN_TOP_TAB + clearance)
   clearances kept full-size: 0.40 mm (fit normal: lane, dovetail, stack recess)
+  lane padding 1.5 mm/side (0.375 at 1/4 scale) + fit 0.40 -> lane width 30.30 mm, lane bore 17.68 mm
+  front opening 20.5 mm for a 17.3 mm can + clearance + padding (lip 2.5 mm, needs >= 18.3 mm to lift the can out)
+  …
   wrote …
 ```
 
@@ -1326,7 +1420,7 @@ No downward face may lean more than 45° from vertical above the first layer.
 becomes a 45° wedge buried in the floor, so the single piece prints standing
 on its back wall. Retention height is unchanged; the static escape force drops
 from ≈ 2.3 mg (vertical lip corner) to ≈ 1 mg (45° face), still far above the
-≈ 0.035 mg-per-can queue push on a 2° floor. The wedge is a pattern keepout
+≈ 0.052 mg-per-can queue push on the 3° default floor. The wedge is a pattern keepout
 too, so no full-width pattern tool tunnels through it.
 
 ### Test can (`--test-can`)
@@ -1379,8 +1473,10 @@ split: `tests/test_cans.py`, `tests/test_can_config.py`, `tests/test_can_cli.py`
 ### Unit — capacity + segmentation + parsing (`test_can_config.py`, pure, no CadQuery)
 
 - **Reworked capacity math (the key fix):**
-  - `lane_width == can_length + 2·clearance` for each preset × fit — a dedicated
-    assertion that lane width = can length + clearance.
+  - `lane_width == can_length + 2·(clearance + lane_padding)` and `lane_bore ==
+    can_dia + 2·clearance + lane_padding` for each preset × fit — dedicated
+    assertions that the width carries the padding on both sides and the height
+    once.
   - `pitch_x == can_dia + clearance` — a dedicated assertion that roll pitch =
     can diameter + clearance.
   - `capacity == floor((total_length − column_reserve_x)/pitch_x)`; monotonic
@@ -1389,8 +1485,8 @@ split: `tests/test_cans.py`, `tests/test_can_config.py`, `tests/test_can_cli.py`
   floor_slab + lane_bore + top_rail + slope_rise_x` with `top_rail == wall`,
   `floor_slab == wall + stack_recess` and
   `slope_rise_x == seg_length · tan(radians(slope_deg))`; assert for soda at the
-  2° default (`seg_length 203.2` → `slope_rise_x ≈ 7.10`, `outer_height ≈ 80.3`)
-  and at an explicit 5° (`17.77` / `91.0`) with
+  3° default (`seg_length 203.2` → `slope_rise_x ≈ 10.65`, `outer_height ≈
+  85.3`) and at an explicit 5°, no padding (`17.77` / `91.0`) with
   `pytest.approx`, and that a steeper slope raises `outer_height`.
   `column_reserve_x == 2·wall` (`front_lip_base_x == wall`).
 - **Continuous-ramp offset (Finding 2):** `make_segments(config)[k].floor_base_z
@@ -1573,10 +1669,12 @@ or committed.
    stack-lock interface between two stacked units, **not** a print-splitting
    mechanism — vertical splitting essentially never triggers for a short
    dispenser.
-5. **Default floor slope `2.0°` (low-profile; was `5.0°`) — USER-APPROVED.** The user
-   reviewed 2°/3°/5° previews of the 22in soda shelf in Bambu Studio (≈92 / 102 /
-   122 mm tall) and explicitly chose a 2° default to keep the shelf low. 3° is the
-   documented fallback if cans stall. Do not revert to 5°. **`--slope-deg` tunable** in the open interval
+5. **Default floor slope `3.0°` — USER-APPROVED.** History: `5.0°` → `2.0°`
+   (the user reviewed 2°/3°/5° previews of the 22in soda shelf in Bambu Studio,
+   ≈92 / 102 / 122 mm tall, and chose 2° to keep the shelf low) → **`3.0°`**,
+   which the user asked for after the 1/4-scale test prints. 2° remains
+   available via `--slope-deg 2`. Do not revert the default (to 2° or 5°).
+   **`--slope-deg` tunable** in the open interval
    `(0, 30)`. A flat (`0°`) floor is **deliberately excluded** — this is a gravity
    dispenser and needs a positive slope so cans roll; a non-gravity straight shelf
    is out of scope for v1.
@@ -1695,7 +1793,8 @@ Every finding is resolved in the rewrite above; responses in finding order.
    the earlier wording that implied the shipped `usable_seg_len` was `usable_x`
    (it was `plate.usable_min`).
 6. **NIT — `--slope-deg` "~5" vs `5.0`, and `(0, 30)` forbids flat (ADDRESSED).**
-   Dropped the tilde everywhere — the default is `5.0°` consistently (later lowered to a low-profile `2.0°`). Kept the open
+   Dropped the tilde everywhere — the default is `5.0°` consistently (later lowered to a low-profile `2.0°`, then raised to `3.0°` after the
+   1/4-scale test prints). Kept the open
    `(0, 30)` interval deliberately and documented (Out of scope + Decision 5) that
    a flat `0°` floor is excluded because this is a gravity dispenser; a flat
    non-gravity shelf is a deferred follow-up.

@@ -266,7 +266,8 @@ def test_option_order_and_flags():
     dests = [o.dest for o in spec.options]
     assert dests == [
         "type", "can_dia", "can_length", "total_length", "count", "plate",
-        "plate_margin", "wall", "slope_deg", "fit", "side_pattern",
+        "plate_margin", "wall", "slope_deg", "fit", "lane_padding",
+        "side_pattern",
             "lip_height", "scale",
         "stack", "finger_cutout", "finger_depth", "gridfinity_base",
         "print_orientation", "test_can", "output_dir", "name",
@@ -286,7 +287,8 @@ def test_slope_and_side_pattern_schema():
     slope = _opt(spec, "slope_deg")
     assert slope.flag == "--slope-deg"
     assert slope.type.name == "FLOAT"
-    assert slope.default == pytest.approx(2.0)
+    assert slope.default == pytest.approx(3.0)
+    assert "(default: 3.0)" in slope.help
     side = _opt(spec, "side_pattern")
     assert side.flag == "--side-pattern"
     assert side.type.name == "CHOICE"

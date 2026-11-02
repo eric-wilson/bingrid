@@ -417,17 +417,18 @@ def test_split_shelf_stacks_seated_across_seam(gridfinity, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "length,height", [(200.0, 85.7), (L16, 89.4), (L22, 94.7)]
+    "length,height", [(200.0, 87.2), (L16, 98.0), (L22, 106.0)]
 )
 def test_default_slope_built_heights(gridfinity, tmp_path, length, height):
-    # Default 2 deg soda with the stack lip: every segment's measured Z extent
-    # is 75.2 + total_length * tan(2 deg) (equal-height split; includes the
-    # 2.4 mm stack recess under the floor and the 2 mm lip on top), plus the
-    # front-opening auto-grow (3.52 mm on the 200 mm single piece: 82.2 ->
-    # 85.7 mm, so the can lifts out over the lip).
+    # Default 3 deg soda with the stack lip and the 1.5 mm lane padding: every
+    # segment's measured Z extent is 76.7 + total_length * tan(3 deg)
+    # (equal-height split; includes the 2.4 mm stack recess under the floor,
+    # the padding above the can and the 2 mm lip on top), plus the
+    # front-opening auto-grow (0.02 mm on the 200 mm single piece).
     cfg = CanDispenserConfig(**SODA, total_length_mm=length,
                              side_pattern="solid")
-    assert cfg.slope_deg == 2.0
+    assert cfg.slope_deg == 3.0
+    assert cfg.lane_padding == 1.5
     for seg in _segments(cfg):
         _m, insp = _local(gridfinity, tmp_path, cfg, seg, f"h_{seg.index}")
         assert insp.extents[2] == pytest.approx(height, abs=0.1)

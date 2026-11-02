@@ -50,7 +50,21 @@ def test_lane_width_is_can_length_plus_clearance(config_mod, preset, fit):
     d = config_mod.CanDispenserConfig(
         can_dia=p.diameter, can_length=p.length, total_length_mm=406.4, fit=fit
     )
-    assert d.lane_width == pytest.approx(p.length + 2 * d.clearance)
+    # Lane padding on BOTH sides of the width, ONCE above the can.
+    pad = config_mod.LANE_PADDING_DEFAULT
+    assert d.lane_padding == pytest.approx(pad)
+    assert d.lane_width == pytest.approx(p.length + 2 * (d.clearance + pad))
+    assert d.lane_bore == pytest.approx(p.diameter + 2 * d.clearance + pad)
+    assert d.outer_width == pytest.approx(d.lane_width + 2 * d.wall)
+    # No padding on the roll axis: cans just touch.
+    assert d.pitch_x == pytest.approx(p.diameter + d.clearance)
+    bare = config_mod.CanDispenserConfig(
+        can_dia=p.diameter, can_length=p.length, total_length_mm=406.4,
+        fit=fit, lane_padding=0.0,
+    )
+    assert bare.lane_width == pytest.approx(p.length + 2 * d.clearance)
+    assert d.lane_width - bare.lane_width == pytest.approx(2 * pad)
+    assert d.lane_bore - bare.lane_bore == pytest.approx(pad)
 
 
 @pytest.mark.parametrize("preset", ["soda", "soup_small", "chunky", "tall"])
@@ -100,54 +114,59 @@ def test_outer_height_terms(config_mod):
     )
 
 
-def test_default_slope_is_low_profile_two_degrees(config_mod):
-    assert _dispenser(config_mod, total_length_mm=406.4).slope_deg == 2.0
+def test_default_slope_is_three_degrees(config_mod):
+    # User-approved default after the 1/4-scale test prints (was 2.0).
+    assert _dispenser(config_mod, total_length_mm=406.4).slope_deg == 3.0
 
 
 def test_outer_height_soda_16in_worked(config_mod):
-    # Default 2 deg: seg_length 203.2 -> slope_rise_x ~ 7.10, outer_height ~ 80.3
-    # (incl. the 2.4 mm stack recess under the floor).
+    # Default 3 deg: seg_length 203.2 -> slope_rise_x ~ 10.65, outer_height ~
+    # 85.3 (incl. the 2.4 mm stack recess under the floor and the 1.5 mm lane
+    # padding above the can).
     d = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm("16in"))
     assert d.seg_length == pytest.approx(203.2)
-    assert d.slope_rise_x == pytest.approx(7.10, abs=0.05)
-    assert d.outer_height == pytest.approx(80.3, abs=0.1)
-    # An explicit 5 deg keeps the original worked numbers.
-    d5 = _dispenser(config_mod, total_length_mm=406.4, slope_deg=5.0)
+    assert d.slope_rise_x == pytest.approx(10.65, abs=0.05)
+    assert d.outer_height == pytest.approx(85.3, abs=0.1)
+    # An explicit 5 deg, no padding keeps the original worked numbers.
+    d5 = _dispenser(config_mod, total_length_mm=406.4, slope_deg=5.0,
+                    lane_padding=0.0)
     assert d5.slope_rise_x == pytest.approx(17.77, abs=0.05)
     assert d5.outer_height == pytest.approx(91.0, abs=0.1)
 
 
 @pytest.mark.parametrize(
     "length,shelf",
-    [("200", 80.2), ("16in", 87.4), ("22in", 92.7)],
+    [("200", 85.2), ("16in", 96.0), ("22in", 104.0)],
 )
 def test_shelf_height_default_slope_worked(config_mod, length, shelf):
-    # Default 2 deg soda, equal-height split: shelf_height = floor_slab +
-    # lane_bore + top_rail + total_length * tan(slope) = 73.2 + L * tan(2 deg)
-    # (floor_slab = wall + 2.4 mm stack recess), plus the front-opening
-    # auto-grow (only the 200 mm single piece needs it: 3.52 mm -> 83.7 mm).
-    # The built part adds the 2 mm stack lip on top.
+    # Default 3 deg soda, equal-height split: shelf_height = floor_slab +
+    # lane_bore + top_rail + total_length * tan(slope) = 74.7 + L * tan(3 deg)
+    # (floor_slab = wall + 2.4 mm stack recess; lane_bore = 66.8 + 1.5 mm
+    # padding), plus the front-opening auto-grow (only the 200 mm single
+    # piece needs it: 0.02 mm -> 85.2 mm). The built part adds the 2 mm stack
+    # lip on top.
     d = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm(length))
     assert d._shelf_height_base == pytest.approx(shelf, abs=0.05)
     assert d._shelf_height_base == pytest.approx(
-        73.2 + d.total_length * math.tan(math.radians(2.0))
+        74.7 + d.total_length * math.tan(math.radians(3.0))
     )
     assert d.shelf_height == pytest.approx(
         d._shelf_height_base + d.front_opening_extra)
-    grow = 3.52 if length == "200" else 0.0
+    grow = 0.02 if length == "200" else 0.0
     assert d.front_opening_extra == pytest.approx(grow, abs=0.01)
 
 
 def test_shelf_height_flat_top_worked(config_mod):
     # Every segment of a split shelf is built to ONE shared flat-top height so
     # the shelf stacks: outer_height + (segment_count - 1) * slope_rise_x.
-    # (Explicit 5 deg here so the pre-change worked numbers stay pinned.)
+    # (Explicit 5 deg, no lane padding here so the pre-change worked numbers
+    # stay pinned.)
     d16 = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm("16in"),
-                     slope_deg=5.0)
+                     slope_deg=5.0, lane_padding=0.0)
     assert d16.shelf_height == pytest.approx(d16.outer_height + d16.slope_rise_x)
     assert d16.shelf_height == pytest.approx(108.8, abs=0.1)
     d22 = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm("22in"),
-                     slope_deg=5.0)
+                     slope_deg=5.0, lane_padding=0.0)
     assert d22.segment_count == 3
     assert d22.shelf_height == pytest.approx(
         d22.outer_height + 2 * d22.slope_rise_x
@@ -156,7 +175,7 @@ def test_shelf_height_flat_top_worked(config_mod):
 
 
 def test_shelf_height_single_piece_equals_outer_height(config_mod):
-    # ...plus the front-opening auto-grow (3.52 mm on the 200 mm soda).
+    # ...plus the front-opening auto-grow (0.02 mm on the 200 mm soda).
     d = _dispenser(config_mod, total_length_mm=200.0)
     assert d.segment_count == 1
     assert d.shelf_height == pytest.approx(
@@ -585,7 +604,7 @@ def test_joint_reserve_dovetail_is_length_x(config_mod):
 
 def test_joint_tab_height_default_soda(config_mod):
     # tab = floor_slab + slope_rise_x - wall - clearance at the first seam.
-    for length, tab in (("16in", 9.1), ("22in", 8.5)):
+    for length, tab in (("16in", 12.6), ("22in", 11.8)):
         d = _dispenser(config_mod, total_length_mm=config_mod.parse_length_mm(length))
         assert d.segment_count > 1
         assert d.joint_tab_height == pytest.approx(

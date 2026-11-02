@@ -4,8 +4,8 @@ The user's 1/4-scale 16in chunky print with the ``--test-can`` cylinder
 showed the can could not pass the front: the gap from the front-lip top to
 the roof underside was smaller than the can. These pure-config tests pin the
 fix: the ``LIP_FRACTION = 0.15`` rule, the ``front_opening_z >= can_dia +
-clearance + FRONT_OPENING_MARGIN`` invariant with the shelf auto-grow, and
-``--lip-height``. Measures only our own configs; never reads ``samples/``.
+clearance + lane_padding + FRONT_OPENING_MARGIN`` invariant with the shelf
+auto-grow, and ``--lip-height``. Measures only our own configs; never reads ``samples/``.
 """
 import math
 
@@ -14,6 +14,7 @@ import pytest
 from bingrid.cans import PRESETS
 from bingrid.config import (
     FRONT_OPENING_MARGIN,
+    LANE_PADDING_DEFAULT,
     LIP_FRACTION,
     CanDispenserConfig,
     channel_top_z,
@@ -42,7 +43,7 @@ def test_lip_fraction_and_retention_physics():
     assert LIP_FRACTION == 0.15
     # A can resting against a lip of height h = 0.15 dia = 0.3 r only climbs
     # it once the slope passes arccos(1 - h / r) ~= 45 deg: far above the
-    # 2 deg default and the 30 deg max slope, so the lower lip still retains.
+    # 3 deg default and the 30 deg max slope, so the lower lip still retains.
     climb = math.degrees(math.acos(1 - 2 * LIP_FRACTION))
     assert climb == pytest.approx(45.6, abs=0.1)
     assert climb > 30
@@ -65,7 +66,11 @@ def test_front_opening_invariant_sweep(app_mod, name, length, scale):
         # Only a 1/10 miniature may be unbuildable (its own guards).
         assert scale == "0.1", exc
         pytest.skip(f"not buildable at --scale 0.1: {exc}")
-    need = cfg.can_dia + cfg.clearance + FRONT_OPENING_MARGIN
+    # The padding is folded in at scale (x S, no clamp); the clearance and
+    # the margin stay full-size.
+    pad = LANE_PADDING_DEFAULT * float(scale)
+    assert cfg.lane_padding == pytest.approx(pad)
+    need = cfg.can_dia + cfg.clearance + pad + FRONT_OPENING_MARGIN
     assert cfg.front_opening_required == pytest.approx(need)
     assert cfg.front_opening_z >= need - 1e-9
     # On these shelves the roof is the lowest solid over the front path.
@@ -83,8 +88,8 @@ def test_front_opening_invariant_sweep(app_mod, name, length, scale):
 
 
 @pytest.mark.parametrize("length,scale,lip,opening,grow,height", [
-    ("16in", "1", 11.7, 81.29, 0.0, 99.39),
-    ("16in", "1/4", 2.925, 21.65, 0.0, 27.37),
+    ("16in", "1", 11.7, 89.90, 0.0, 108.00),
+    ("16in", "1/4", 2.925, 23.08, 0.0, 28.80),
 ])
 def test_front_opening_chunky_numbers(app_mod, length, scale, lip, opening,
                                       grow, height):
@@ -100,18 +105,20 @@ def test_soda_single_piece_auto_grows(app_mod):
     cfg = _cfg(app_mod, "--type", "soda", "--total-length", "200")
     assert cfg.segment_count == 1
     assert cfg.front_lip_z == pytest.approx(9.9)
-    assert cfg.front_opening_extra == pytest.approx(3.52, abs=0.01)
-    assert cfg.front_opening_z == pytest.approx(66.0 + 0.4 + 1.0)
-    assert cfg.shelf_height == pytest.approx(83.70, abs=0.01)
+    assert cfg.front_opening_extra == pytest.approx(0.02, abs=0.01)
+    assert cfg.front_opening_z == pytest.approx(66.0 + 0.4 + 1.5 + 1.0)
+    assert cfg.shelf_height == pytest.approx(85.20, abs=0.01)
 
 
 def test_old_lip_fraction_reproduces_the_bug(app_mod):
     # The old 0.30 rule (23.4 mm lip on a 78 mm chunky can), scaled 1/4: the
     # un-grown opening is 18.72 mm, under the 19.5 mm test can (+ 0.4 mm
     # clearance) -- the user's stuck test can. The invariant now grows the
-    # shelf by exactly the shortfall instead.
+    # shelf by exactly the shortfall instead. (Pinned to that print's 2 deg
+    # slope with no lane padding.)
     old = _cfg(app_mod, "--type", "chunky", "--total-length", "16in",
-               "--scale", "1/4", "--lip-height", str(78.0 * 0.30))
+               "--scale", "1/4", "--lip-height", str(78.0 * 0.30),
+               "--slope-deg", "2", "--lane-padding", "0")
     assert old.front_lip_z == pytest.approx(5.85)
     stuck = old._front_opening(old._shelf_height_base)
     assert stuck == pytest.approx(18.72, abs=0.01)
@@ -121,7 +128,8 @@ def test_old_lip_fraction_reproduces_the_bug(app_mod):
     assert old.front_opening_z == pytest.approx(old.front_opening_required)
     # Full size the old lip left 69.6 mm for a 78 mm can.
     full = _cfg(app_mod, "--type", "chunky", "--total-length", "16in",
-                "--lip-height", "23.4")
+                "--lip-height", "23.4", "--slope-deg", "2",
+                "--lane-padding", "0")
     assert full._front_opening(full._shelf_height_base) == pytest.approx(
         69.59, abs=0.01)
 
@@ -194,15 +202,15 @@ def test_lip_height_auto_grow(app_mod):
     cfg = _cfg(app_mod, "--type", "chunky", "--total-length", "16in",
                "--lip-height", "30")
     base = cfg._front_opening(cfg._shelf_height_base)
-    assert base == pytest.approx(78.8 + 2 * cfg.slope_rise_x - 30.0)
+    assert base == pytest.approx(78.8 + 1.5 + 2 * cfg.slope_rise_x - 30.0)
     assert cfg.front_opening_extra == pytest.approx(
         cfg.front_opening_required - base)
-    assert cfg.front_opening_z == pytest.approx(79.4)
+    assert cfg.front_opening_z == pytest.approx(80.9)
     import bingrid.cli.generators.can as can
     lines = can.summary(cfg, []).splitlines()
     assert any(
-        ln.startswith("  front opening 79.4 mm for a 78.4 mm can + clearance "
-                      "(lip 30.0 mm") and "shelf raised 16.41 mm" in ln
+        ln.startswith("  front opening 80.9 mm for a 79.9 mm can + clearance "
+                      "+ padding (lip 30.0 mm") and "shelf raised 9.30 mm" in ln
         for ln in lines)
 
 

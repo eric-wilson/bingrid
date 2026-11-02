@@ -1381,7 +1381,7 @@ MM_PER_INCH = 25.4
 # ``front_lip_z = clamp(can_dia * LIP_FRACTION, LIP_MIN, can_dia * LIP_MAX_FRACTION)``.
 # LIP_FRACTION is 15 % of the can diameter (0.3 x the radius): a resting can
 # only climbs a lip of height h once the floor slope passes
-# arccos(1 - h / r) ~= 45 deg, far above the 2 deg default and the 30 deg max
+# arccos(1 - h / r) ~= 45 deg, far above the 3 deg default and the 30 deg max
 # slope, so it still retains; it was 0.30, which (with the roof) left less
 # than a can diameter of opening over the lip, so the can could not be lifted
 # out (the user's 1/4-scale test-can print). LIP_MIN keeps a small can's lip
@@ -1395,6 +1395,15 @@ LIP_MAX_FRACTION = 0.5
 # a can lifts over the lip and slides out the front. The shelf auto-grows by
 # the shortfall otherwise. See can-storage.md "Front opening".
 FRONT_OPENING_MARGIN = 1.0
+# Lane padding (--lane-padding), mm per side at FULL size: a design allowance
+# for dented / bulged cans so a deformed can does not jam. Separate from the
+# fit clearance: it scales truly with --scale (no printable-minimum clamp),
+# while the fit clearance is printer tolerance and stays full-size. Added on
+# both sides of the lane width and once above the can (lane_bore); never on
+# the roll axis (pitch_x). Capped at LANE_PADDING_MAX_FRACTION x can_dia.
+# See can-storage.md "Lane padding (--lane-padding)".
+LANE_PADDING_DEFAULT = 1.5
+LANE_PADDING_MAX_FRACTION = 0.25
 
 # Stack registration lip height cap, mm: ``stack_lip = min(STACK_LIP_MAX, wall)``.
 STACK_LIP_MAX = 3.0
@@ -1562,8 +1571,8 @@ class CanDispenserConfig:
     can_length: float              # can length, mm (lane-width axis, Y)
     wall: float = 2.0              # shell / floor wall thickness, mm
     fit: str = "normal"            # snug / normal / loose -> lane + joint clearance
-    slope_deg: float = 2.0         # floor slope toward the front, degrees
-                                   # (low-profile default; raise if cans stall)
+    slope_deg: float = 3.0         # floor slope toward the front, degrees
+                                   # (user-approved default; raise if cans stall)
     side_pattern: str = "hex"      # "hex" / "slots" / "solid" side-wall cutout
     # exactly one driver is set by the generator; the other stays None:
     total_length_mm: "float | None" = None   # resolved mm (from parse_length_mm)
@@ -1579,11 +1588,23 @@ class CanDispenserConfig:
     test_can: bool = False         # also export a solid test-can cylinder
     lip_height: "float | None" = None  # front lip height, mm (None -> auto:
                                    # the LIP_FRACTION rule)
+    lane_padding: float = LANE_PADDING_DEFAULT  # dented-can allowance, mm per
+                                   # side (already x S on a scaled config)
 
     def __post_init__(self) -> None:
         for name in ("can_dia", "can_length", "wall"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
+        if not self.lane_padding >= 0:
+            raise ValueError("--lane-padding must be >= 0 mm")
+        pad_max = LANE_PADDING_MAX_FRACTION * self.can_dia
+        if self.lane_padding > pad_max + 1e-9:
+            raise ValueError(
+                f"--lane-padding {self.lane_padding:g} mm is too large for a "
+                f"{self.can_dia:g} mm can (max {pad_max:g} mm = "
+                f"{LANE_PADDING_MAX_FRACTION:g} x the diameter); lower "
+                "--lane-padding"
+            )
         if self.lip_height is not None:
             if not self.lip_height > 0:
                 raise ValueError("--lip-height must be positive")
@@ -1637,7 +1658,8 @@ class CanDispenserConfig:
         # to hold one can along X also fails the cross-section width guard
         # (outer_width > usable_y) or the height guard (outer_height >
         # usable_min) above, both of which fire FIRST. Because outer_height =
-        # 2*wall + can_dia + 2*clearance + slope_rise always exceeds the one-can
+        # 2*wall + can_dia + 2*clearance + lane_padding + slope_rise always
+        # exceeds the one-can
         # X threshold (column_reserve_x + pitch_x = 2*wall + can_dia +
         # clearance), no plate reaches cans_per_plate < 1 without first tripping
         # width/height. The check is kept defensively; the CLI test therefore
@@ -1759,13 +1781,16 @@ class CanDispenserConfig:
 
     @property
     def lane_bore(self) -> float:
-        """Channel diameter the can rolls in (vertical Z envelope), mm."""
-        return self.can_dia + 2 * self.clearance
+        """Channel height the can rolls in (vertical Z envelope), mm =
+        can_dia + 2 * clearance + lane_padding (the padding once, above the
+        can: the can rests on the floor)."""
+        return self.can_dia + 2 * self.clearance + self.lane_padding
 
     @property
     def lane_width(self) -> float:
-        """Lane width = can length + clearance (Y, one can across the lane)."""
-        return self.can_length + 2 * self.clearance
+        """Lane width (Y, one can across the lane), mm = can_length +
+        2 * (clearance + lane_padding): padding on both sides."""
+        return self.can_length + 2 * (self.clearance + self.lane_padding)
 
     @property
     def outer_width(self) -> float:
@@ -1873,9 +1898,11 @@ class CanDispenserConfig:
     @property
     def front_opening_required(self) -> float:
         """Smallest allowed front opening, mm = can_dia + clearance +
-        FRONT_OPENING_MARGIN (can_dia is already x S on a scaled config; the
-        clearance and the margin stay full-size)."""
-        return self.can_dia + self.clearance + FRONT_OPENING_MARGIN
+        lane_padding + FRONT_OPENING_MARGIN (can_dia and lane_padding are
+        already x S on a scaled config; the clearance and the margin stay
+        full-size)."""
+        return (self.can_dia + self.clearance + self.lane_padding
+                + FRONT_OPENING_MARGIN)
 
     def _front_overhead_drop(self) -> float:
         """How far the lowest solid over the front can path hangs below the
@@ -2876,6 +2903,9 @@ def _build_scaled(full: CanDispenserConfig, s: float) -> CanDispenserConfig:
         gridfinity_base=full.gridfinity_base,
         print_orientation=full.print_orientation,
         test_can=full.test_can,
+        # Lane padding scales truly (no printable-minimum clamp): it is a
+        # design allowance, not printer tolerance like the fit clearance.
+        lane_padding=full.lane_padding * s,
         scale=s,
         layout=full,
         front_lip_mm=front_lip,

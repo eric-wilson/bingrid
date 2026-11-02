@@ -28,6 +28,7 @@ from pathlib import Path
 from ... import cans
 from ...config import (
     FIT_PRESETS,
+    LANE_PADDING_DEFAULT,
     CanDispenserConfig,
     CanJointConfig,
     ConnectorConfig,
@@ -86,14 +87,22 @@ OPTIONS = (
     OptionSpec(
         "slope_deg", "--slope-deg", OptionType.FLOAT,
         "floor slope toward the front, degrees (cans roll forward); "
-        "0 < slope < 30 (default: 2.0)",
-        default=2.0,
+        "0 < slope < 30 (default: 3.0)",
+        default=3.0,
     ),
     OptionSpec(
         "fit", "--fit", OptionType.CHOICE,
         "clearance preset: snug 0.25 / normal 0.40 / loose 0.60 mm (lane + "
         "joint)",
         default="normal", choices=("snug", "normal", "loose"),
+    ),
+    OptionSpec(
+        "lane_padding", "--lane-padding", OptionType.FLOAT,
+        "extra lane room for dented/bulged cans, mm per side at full size "
+        "(both sides of the width, once above the can; scales truly with "
+        "--scale, unlike the fit clearance); >= 0 and <= 0.25 x the can "
+        f"diameter (default: {LANE_PADDING_DEFAULT:g})",
+        default=LANE_PADDING_DEFAULT,
     ),
     OptionSpec(
         "side_pattern", "--side-pattern", OptionType.CHOICE,
@@ -251,6 +260,7 @@ def build_config(args: Namespace) -> CanDispenserConfig:
         print_orientation=getattr(args, "print_orientation", "on-end"),
         test_can=getattr(args, "test_can", False),
         lip_height=getattr(args, "lip_height", None),
+        lane_padding=getattr(args, "lane_padding", LANE_PADDING_DEFAULT),
     )
 
     # 6. --scale: derive the working-miniature geometry config (identity at 1).
@@ -365,14 +375,29 @@ def build_and_export(
     return paths
 
 
+def _padding_line(config: CanDispenserConfig) -> str:
+    """The lane-padding summary line: the full-size padding (and its value at
+    --scale) plus the full-size fit clearance, and the resulting lane."""
+    layout = getattr(config, "layout", None)
+    full_pad = layout.lane_padding if layout is not None else config.lane_padding
+    pad = f"  lane padding {full_pad:g} mm/side"
+    if layout is not None:
+        pad += f" ({config.lane_padding:.3g} at {scale_label(config.scale).removesuffix('-scale')} scale)"
+    return (
+        f"{pad} + fit {config.clearance:.2f} -> lane width "
+        f"{config.lane_width:.2f} mm, lane bore {config.lane_bore:.2f} mm"
+    )
+
+
 def _grip_lines(config: CanDispenserConfig) -> "list[str]":
     """Summary lines for the finger cutouts, the top dovetail and the print
     orientation (shared by the full-size and the scaled summary)."""
     n = config.segment_count
-    can_fit = config.can_dia + config.clearance
+    can_fit = config.can_dia + config.clearance + config.lane_padding
     line = (
         f"  front opening {config.front_opening_z:.1f} mm for a "
-        f"{can_fit:.1f} mm can + clearance (lip {config.front_lip_z:.1f} mm, "
+        f"{can_fit:.1f} mm can + clearance + padding (lip "
+        f"{config.front_lip_z:.1f} mm, "
         f"needs >= {config.front_opening_required:.1f} mm to lift the can out)"
     )
     if config.front_opening_extra > 0:
@@ -380,7 +405,7 @@ def _grip_lines(config: CanDispenserConfig) -> "list[str]":
             f", shelf raised {config.front_opening_extra:.2f} mm so the can "
             "lifts out over the lip"
         )
-    lines = [line]
+    lines = [_padding_line(config), line]
     if config.finger_cutout:
         notch = finger_notch(config)
         where = "front piece" if n > 1 else "front end"

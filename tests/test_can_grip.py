@@ -84,9 +84,13 @@ def test_top_pad_extra_zero_at_full_size(dims, length):
 
 @pytest.mark.parametrize(
     "argv,extra",
-    [(("--type", "chunky", "--total-length", "16in"), 0.724),
-     (("--type", "soda", "--total-length", "16in"), 0.724),
-     (("--type", "soda", "--total-length", "22in"), 0.872)],
+    # Pinned to the old 2 deg slope (the 3 deg default rises enough over a
+    # 16in seam that no extra is needed), plus the 3 deg 22in case.
+    [(("--type", "chunky", "--total-length", "16in", "--slope-deg", "2"),
+      0.724),
+     (("--type", "soda", "--total-length", "16in", "--slope-deg", "2"), 0.724),
+     (("--type", "soda", "--total-length", "22in", "--slope-deg", "2"), 0.872),
+     (("--type", "soda", "--total-length", "22in"), 0.106)],
 )
 def test_top_pad_extra_raises_quarter_scale_shelf(app_mod, argv, extra):
     cfg = _cfg(app_mod, *argv, "--scale", "0.25")
@@ -237,8 +241,8 @@ def test_top_guards_skip_single_piece():
 
 @pytest.mark.parametrize(
     "dims,notch",
-    [(CHUNKY, (41.4, 45.25, 14.18, 41.4, 18.1, 72.55)),
-     (SODA, (35.4, 39.04, 12.48, 35.4, 16.3, 62.14))],
+    [(CHUNKY, (42.15, 46.76, 14.17, 42.15, 18.1, 74.06)),
+     (SODA, (36.15, 40.44, 12.53, 36.15, 16.3, 63.54))],
 )
 def test_finger_notch_numbers(dims, notch):
     d = CanDispenserConfig(**dims, total_length_mm=L16)
@@ -267,8 +271,8 @@ def test_finger_notch_quarter_chunky(app_mod):
     poly = finger_notch_polygon(cfg)
     xs, zs = [p[0] for p in poly], [p[1] for p in poly]
     assert (min(xs), max(xs)) == pytest.approx(
-        (-FINGER_FRONT_OVERCUT, 10.95), abs=0.01)
-    assert (min(zs), max(zs)) == pytest.approx((5.73, 19.36), abs=0.01)
+        (-FINGER_FRONT_OVERCUT, 11.14), abs=0.01)
+    assert (min(zs), max(zs)) == pytest.approx((5.72, 19.75), abs=0.01)
 
 
 @pytest.mark.parametrize("dims", [SODA, CHUNKY])
@@ -415,8 +419,8 @@ def test_finger_depth_scaled_clamp_is_reported(app_mod):
 
 
 @pytest.mark.parametrize("depth,needle", [
-    ("30", "finger notch too shallow: 2.8 mm full-height opening, needs >= "
-           "11.7 mm; set --finger-depth >= 38.9 mm or use --no-finger-cutout"),
+    ("30", "finger notch too shallow: 2.0 mm full-height opening, needs >= "
+           "11.7 mm; set --finger-depth >= 39.7 mm or use --no-finger-cutout"),
     ("250", "--finger-depth 250.0 mm runs past the front piece (max 201.2 "
             "mm); lower --finger-depth or use --no-finger-cutout"),
 ])
@@ -615,15 +619,17 @@ def test_summary_on_end_split(app_mod):
                      paths=[Path("a.stl")])
     assert "joint: dovetail (snap-detent) + top dovetail" in lines[3]
     assert lines[4:] == [
-        "  front opening 81.3 mm for a 78.4 mm can + clearance (lip 11.7 mm, "
-        "needs >= 79.4 mm to lift the can out)",
-        "  finger cutouts: on (front piece, both side walls, 54.4 x 41.4 mm "
+        "  lane padding 1.5 mm/side + fit 0.40 -> lane width 129.80 mm, lane "
+        "bore 80.30 mm",
+        "  front opening 89.9 mm for a 79.9 mm can + clearance + padding (lip "
+        "11.7 mm, needs >= 80.9 mm to lift the can out)",
+        "  finger cutouts: on (front piece, both side walls, 56 x 42.1 mm "
         "notch open to the front edge)",
         "  top dovetail: 6 mm pad under the roof at each seam (no detent)",
         "  print orientation: on-end (rotated at export; built in use frame)",
         "    seg1of2: stands on its open front end, dovetail tabs up (print "
-        "bbox 101.4 x 130.8 x 209.2 mm)",
-        "    seg2of2: stands on its back wall (print bbox 101.4 x 130.8 x "
+        "bbox 110.0 x 133.8 x 209.2 mm)",
+        "    seg2of2: stands on its back wall (print bbox 110.0 x 133.8 x "
         "203.2 mm)",
         "  wrote a.stl",
     ]
@@ -631,11 +637,11 @@ def test_summary_on_end_split(app_mod):
 
 def test_summary_single_and_interior(app_mod):
     lines = _summary(app_mod, "--total-length", "200")
-    assert "    seg1of1: stands on its back wall (print bbox 85.7 x 119.8 x "\
+    assert "    seg1of1: stands on its back wall (print bbox 87.2 x 122.8 x "\
         "200.0 mm)" in lines
-    assert ("  front opening 67.4 mm for a 66.4 mm can + clearance (lip 9.9 "
-            "mm, needs >= 67.4 mm to lift the can out), shelf raised 3.52 mm "
-            "so the can lifts out over the lip") in lines
+    assert ("  front opening 68.9 mm for a 67.9 mm can + clearance + padding "
+            "(lip 9.9 mm, needs >= 68.9 mm to lift the can out), shelf raised "
+            "0.02 mm so the can lifts out over the lip") in lines
     assert not any("top dovetail:" in ln for ln in lines)
     assert not any("note:" in ln for ln in lines)
     lines = _summary(app_mod, "--total-length", "22in")
@@ -648,7 +654,7 @@ def test_summary_flat_and_off(app_mod):
                      "--print-orientation", "flat")
     assert "  finger cutouts: off" in lines
     assert "  print orientation: flat (floor down, as used)" in lines
-    assert "    seg1of2: floor down (print bbox 209.2 x 119.8 x 89.4 mm)" in \
+    assert "    seg1of2: floor down (print bbox 209.2 x 122.8 x 98.0 mm)" in \
         lines
     assert "  note: flat prints need support under the top tab and the roof" \
         in lines
@@ -678,18 +684,21 @@ def test_scaled_summary_grip_lines_before_wrote(app_mod):
     i = lines.index("  clearances kept full-size: 0.40 mm (fit normal: lane, "
                     "dovetail, stack recess)")
     assert lines[i + 1] == (
-        "  front opening 21.6 mm for a 19.9 mm can + clearance (lip 2.9 mm, "
-        "needs >= 20.9 mm to lift the can out)")
-    assert lines[i + 2].startswith("  finger cutouts: on (front piece")
-    assert lines[i + 3] == (
-        "  top dovetail: 2.4 mm pad under the roof at each seam (no detent), "
-        "shelf raised 0.72 mm to keep the lane clear")
-    assert lines[i + 4].startswith("  print orientation: on-end")
-    assert lines[i + 5] == (
-        "    seg1of2: stands on its open front end, dovetail tabs up (print "
-        "bbox 28.2 x 33.9 x 53.2 mm)")
+        "  lane padding 1.5 mm/side (0.375 at 1/4 scale) + fit 0.40 -> lane "
+        "width 33.05 mm, lane bore 20.68 mm")
+    assert lines[i + 2] == (
+        "  front opening 23.1 mm for a 20.3 mm can + clearance + padding (lip "
+        "2.9 mm, needs >= 21.3 mm to lift the can out)")
+    assert lines[i + 3].startswith("  finger cutouts: on (front piece")
+    # At the 3 deg default the seam rise clears the top pad: no extra.
+    assert lines[i + 4] == (
+        "  top dovetail: 2.4 mm pad under the roof at each seam (no detent)")
+    assert lines[i + 5].startswith("  print orientation: on-end")
     assert lines[i + 6] == (
-        "    seg2of2: stands on its back wall (print bbox 28.2 x 33.9 x 50.8 "
+        "    seg1of2: stands on its open front end, dovetail tabs up (print "
+        "bbox 29.6 x 34.6 x 53.2 mm)")
+    assert lines[i + 7] == (
+        "    seg2of2: stands on its back wall (print bbox 29.6 x 34.6 x 50.8 "
         "mm)")
     assert lines[-1] == "  wrote a.stl"
     assert "    top pad 1.5 -> 2.4 mm (MIN_TOP_TAB + clearance)" in lines

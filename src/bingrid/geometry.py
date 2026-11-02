@@ -1446,7 +1446,15 @@ class LaneShellFeature(DispenserFeature):
         r = min(config.outer_width, config.shelf_height) / 2.0
         corner = min(config.wall, r - 1e-6)
         if corner > 0:
-            shell = shell.edges("|X").fillet(corner)
+            edges = shell.edges("|X")
+            if config.gridfinity_base and segment.is_front:
+                # The Gridfinity foot is unioned onto the bottom and covers
+                # the bottom corners; a bottom fillet there only meets the
+                # foot's corner cones near-tangentially, which leaves an
+                # invalid, non-watertight solid at some widths (e.g. the
+                # padded 16in soda lane). Round the top corners only.
+                edges = edges.edges(">Z")
+            shell = edges.fillet(corner)
         # Cut the rolling channel from this segment's LOWEST floor top (its
         # local front) to the underside of the shared top rail. The SlopedFloor
         # feature then fills the ramp wedge back in, so the vertical clearance
