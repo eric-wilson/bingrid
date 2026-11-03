@@ -31,10 +31,12 @@ from .config import (
     PATTERN_WALL,
     STACK_INSET,
     Plane,
+    _hexagon,
     can_test_dims,
     channel_top_z,
     finger_notch_polygon,
     floor_top_z,
+    hex_vertex_axis,
     pad_polygons,
     side_pattern_cells,
     side_pattern_field,
@@ -1625,7 +1627,7 @@ class SidePatternFeature(DispenserFeature):
         cells = side_pattern_cells(
             config, segment.index, segment.length, segment.floor_base_z
         )
-        tools = self._pattern_tools(config, cells, y_depth)
+        tools = self._pattern_tools(config, cells, y_depth, segment.index)
         for tool in tools:
             model = model.cut(tool)
         return model
@@ -1635,11 +1637,13 @@ class SidePatternFeature(DispenserFeature):
         config: CanDispenserConfig,
         cells,
         y_depth: float,
+        index: int = 0,
     ) -> "List[cq.Workplane]":
         cell = config.pattern_cell
         if config.side_pattern == "slots":
             return self._slot_tools(cells, y_depth, cell)
-        return self._hex_tools(cells, y_depth, cell)
+        return self._hex_tools(cells, y_depth, cell,
+                               hex_vertex_axis(config, index))
 
     @staticmethod
     def _slot_tools(
@@ -1676,19 +1680,23 @@ class SidePatternFeature(DispenserFeature):
         centers,
         y_depth: float,
         cell: float = PATTERN_CELL,
+        vertex: str = "z",
     ) -> "List[cq.Workplane]":
-        """A honeycomb of hexagonal holes tiling the interior field, offset row
-        to row, each ``PATTERN_CELL`` flat-to-flat with a ``PATTERN_WALL`` web.
-        The lattice is anchored on the lowest floor border (the front) and any
-        cell whose bottom vertex would dip below ``floor_at`` at its back edge
-        (the higher side of the ramp) is skipped, so the honeycomb steps up
-        with the slope and never reaches the floor."""
+        """A honeycomb of hexagonal holes tiling the interior field, each
+        ``PATTERN_CELL`` flat-to-flat on a true honeycomb lattice with a
+        ``PATTERN_WALL`` web (config.hex_cell_centers). ``vertex`` is the
+        model axis the hex vertices point along (config.hex_vertex_axis: a
+        flat side faces print-up in the export pose, so each roof is one short
+        horizontal bridge and the slanted sides are 30 deg from vertical).
+        The XZ workplane's local (x, y) is model (X, Z), so the tool is the
+        exact config._hexagon vertex list the keepout filter checked."""
         tools: "List[cq.Workplane]" = []
-        circ = cell / math.cos(math.radians(30))  # circumradius diameter basis
+        outline = _hexagon(0.0, 0.0, cell, vertex)
         for x, z in centers:
             hexa = (
                 cq.Workplane("XZ")
-                .polygon(6, circ)
+                .polyline(outline)
+                .close()
                 .extrude(y_depth)
                 # The XZ-plane extrude grows toward -Y; recenter by
                 # +y_depth/2 so the tool spans y = [-y_depth/2, +y_depth/2]

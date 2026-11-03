@@ -11,8 +11,9 @@ single-piece wedge lip, the stack-lip chamfers and the on-end print export:
        the lead can out the front is clear; the old closed window fails it),
        both side walls, front piece only, lip/floor/rail intact, no slivers
     d. on-end export: min z = 0, standing on the specified face, tabs up
-    e. no overhang > 45 deg on end except documented bounded bridges (zero
-       from the notch); flat: the notch ceiling is the reported overhang
+    e. no overhang > 45 deg on end except the horizontal hex roof bridges
+       (<= cell / sqrt(3)) and the interior socket ceilings (zero from the
+       notch); flat: the notch ceiling is the reported overhang
     f. --print-orientation flat reproduces the use-frame geometry
 
 Fixtures build through the real CLI into ``tmp_path`` (never ``samples/``)
@@ -557,8 +558,11 @@ def test_c_notch_border_and_no_slivers(request, name):
         assert gap >= max(lim, cfg.pattern_wall - TOL), gap
         ribs = [a.exterior.distance(b.exterior)
                 for i, a in enumerate(holes) for b in holes[i + 1:]]
+        # True honeycomb: every rib is the full web (>= MIN_PRINT_WALL); the
+        # old lattice measured 0.008 mm here.
         lattice = hex_min_gap(cfg.pattern_cell, cfg.pattern_web)
-        assert min(ribs) >= min(lim, lattice - TOL)
+        assert lattice == pytest.approx(cfg.pattern_web)
+        assert min(ribs) >= max(lim, lattice - TOL)
 
 
 def test_c_floor_lip_rail_intact_under_notch(E):
@@ -693,15 +697,25 @@ def _overhang_components(insp, z_floor=0.3):
     return m, comps
 
 
+def hex_roof_span(cfg):
+    """The ONLY side-pattern bridge allowed on end: a hex hole's flat roof,
+    one side long (cell / sqrt(3), 6.93 mm full size, 1.73 mm at x0.25)."""
+    return cfg.pattern_cell / math.sqrt(3.0)
+
+
 def _classify(cfg, seg, m, comp):
-    """'hex' (bounded side-wall cell roof), 'socket' (interior piece's
-    socket/slot ceiling), or None (not allowed)."""
+    """'hex' (a side-wall hex roof: HORIZONTAL, across the wall, at most
+    :func:`hex_roof_span` long), 'socket' (interior piece's socket/slot
+    ceiling), or None (not allowed). A sloped steep-down face on the side
+    walls -- e.g. the old vertex-up hex roofs, 30 deg from horizontal -- is
+    no longer allowed: it is where the slicer found floating regions."""
     verts = m.vertices[m.faces[comp]].reshape(-1, 3)
     ay = np.abs(verts[:, 1])
-    circ = cfg.pattern_cell / math.cos(math.radians(30))
     if (ay.min() >= cfg.lane_width / 2.0 - 0.05
-            and np.ptp(verts[:, 0]) <= cfg.pattern_cell + 0.5
-            and np.ptp(verts[:, 2]) <= circ / 2.0 + 0.5):
+            and np.all(m.face_normals[comp][:, 2] < -0.999)
+            and np.ptp(verts[:, 2]) <= 0.01
+            and np.ptp(verts[:, 0]) <= hex_roof_span(cfg) + TOL
+            and np.ptp(verts[:, 1]) <= cfg.wall + TOL):
         return "hex"
     conn = cfg.joint.connector
     if (seg.female_neg and seg.male_pos

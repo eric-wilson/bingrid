@@ -30,6 +30,8 @@ from bingrid.config import (
     finger_notch_polygon,
     floor_top_z,
     hex_cell_centers,
+    hex_min_gap,
+    hex_vertex_axis,
     pad_polygons,
     pattern_keepouts,
     side_pattern_cell_count,
@@ -475,18 +477,24 @@ def test_keepouts_ccw_and_cells_keep_border(kw, pattern):
         for k in keep:
             assert signed_area(k) > 0
         cells = side_pattern_cells(d, i)
+        vertex = hex_vertex_axis(d, i)
         for c in cells:
             poly = (_stadium(c[0], c[1], c[2], d.pattern_cell)
                     if pattern == "slots" else _hexagon(c[0], c[1],
-                                                        d.pattern_cell))
+                                                        d.pattern_cell,
+                                                        vertex))
             for k in keep:
                 assert _polygon_gap(poly, k) >= d.pattern_wall
         # Filtering only ever removes cells (a hex lattice may already clear
         # a pad), and the finger notch takes cells on the front piece.
         x0, x1, z1, fa = side_pattern_field(d, d.seg_length,
                                             i * d.slope_rise_x)
-        raw = (slot_cell_spans if pattern == "slots" else hex_cell_centers)(
-            x0, x1, fa, z1, d.pattern_cell, d.pattern_web)
+        if pattern == "slots":
+            raw = slot_cell_spans(x0, x1, fa, z1, d.pattern_cell,
+                                  d.pattern_web)
+        else:
+            raw = hex_cell_centers(x0, x1, fa, z1, d.pattern_cell,
+                                   d.pattern_web, vertex)
         assert len(cells) <= len(raw)
         assert set(map(tuple, cells)) <= set(map(tuple, raw))
         if i == 0:
@@ -503,6 +511,74 @@ def test_single_piece_slots_spare_the_wedge():
     for x, z0, h in side_pattern_cells(d, 0):
         assert _polygon_gap(_stadium(x, z0, h, d.pattern_cell), w) >= \
             d.pattern_wall
+
+
+# --- hex orientation follows the print pose (Bambu "floating regions") ------
+
+def test_hex_vertex_axis_follows_print_pose():
+    on_end = CanDispenserConfig(**CHUNKY, total_length_mm=L16)
+    flat = dataclasses.replace(on_end, print_orientation="flat")
+    single = CanDispenserConfig(**SODA, total_length_mm=200.0)
+    gf = dataclasses.replace(on_end, gridfinity_base=True)
+    # On end (+X / -X up): vertex on Z, a flat faces +-X (print-up).
+    assert [hex_vertex_axis(on_end, i) for i in range(2)] == ["z", "z"]
+    assert hex_vertex_axis(single, 0) == "z"
+    # Floor down (+Z up), incl. the forced-flat Gridfinity front piece.
+    assert [hex_vertex_axis(flat, i) for i in range(2)] == ["x", "x"]
+    assert [hex_vertex_axis(gf, i) for i in range(2)] == ["x", "z"]
+
+
+@pytest.mark.parametrize("vertex", ["x", "z"])
+def test_hexagon_has_a_flat_facing_print_up(vertex):
+    cell = 12.0
+    hexa = _hexagon(0.0, 0.0, cell, vertex)
+    assert signed_area(hexa) > 0
+    up = 0 if vertex == "z" else 1          # model X up on end, Z up flat
+    top = max(p[up] for p in hexa)
+    roof = [p for p in hexa if p[up] == pytest.approx(top)]
+    # The roof is ONE flat edge (two vertices) cell/2 from the centre, one
+    # side long (cell / sqrt(3)): the only bridge the pattern prints.
+    assert len(roof) == 2 and top == pytest.approx(cell / 2.0)
+    side = cell / math.sqrt(3.0)
+    assert abs(roof[0][1 - up] - roof[1][1 - up]) == pytest.approx(side)
+    # Every other edge is 30 deg from print-vertical (self-supporting).
+    for a, b in zip(hexa, hexa[1:] + hexa[:1]):
+        rise, run = abs(b[up] - a[up]), abs(b[1 - up] - a[1 - up])
+        if rise > 1e-9:
+            assert math.degrees(math.atan2(run, rise)) == pytest.approx(30.0)
+
+
+@pytest.mark.parametrize("orientation", ["on-end", "flat"])
+@pytest.mark.parametrize(
+    "kw",
+    [dict(**SODA, total_length_mm=200.0),
+     dict(**CHUNKY, total_length_mm=L16),
+     dict(**SODA, total_length_mm=L22)],
+)
+def test_hex_lattice_ribs_are_the_web_everywhere(kw, orientation):
+    # True honeycomb: no rib between two cells is thinner than the web (the
+    # old lattice left 0.008 mm), every cell is whole inside the bordered
+    # field, and the measured lattice rib equals the web in both poses.
+    d = CanDispenserConfig(**kw, print_orientation=orientation)
+    assert hex_min_gap(d.pattern_cell, d.pattern_web, "x") == \
+        pytest.approx(d.pattern_web)
+    assert hex_min_gap(d.pattern_cell, d.pattern_web, "z") == \
+        pytest.approx(d.pattern_web)
+    for i in range(d.segment_count):
+        vertex = hex_vertex_axis(d, i)
+        x0, x1, z1, fa = side_pattern_field(d, d.seg_length,
+                                            i * d.slope_rise_x)
+        polys = [_hexagon(cx, cz, d.pattern_cell, vertex)
+                 for cx, cz in side_pattern_cells(d, i)]
+        assert len(polys) > 10
+        for p in polys:
+            for vx, vz in p:
+                assert x0 - 1e-9 <= vx <= x1 + 1e-9
+                assert fa(vx) - 1e-9 <= vz <= z1 + 1e-9
+        gaps = [_polygon_gap(a, b) for j, a in enumerate(polys)
+                for b in polys[j + 1:]]
+        assert min(gaps) == pytest.approx(d.pattern_web)
+        assert min(gaps) >= MIN_PRINT_WALL - 1e-9
 
 
 # --- print orientation / pose ------------------------------------------------

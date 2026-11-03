@@ -496,11 +496,14 @@ CONSTANTS = (
         "stack registration lip height cap (min of this and --wall)",
     ),
     ConstantDoc(
-        "PATTERN_CELL", PATTERN_CELL, "mm", "side-wall cutout cell size",
+        "PATTERN_CELL", PATTERN_CELL, "mm",
+        "side-wall cutout cell size: hex flat-to-flat (a flat side faces "
+        "print-up, so each hex roof is one cell/sqrt(3) bridge) / slot width",
     ),
     ConstantDoc(
         "PATTERN_WALL", PATTERN_WALL, "mm",
-        "side-wall cutout border / web (does not track --wall)",
+        "side-wall cutout border / web: every rib of the honeycomb is exactly "
+        "this thick (does not track --wall)",
     ),
     ConstantDoc(
         "STACK_INSET", STACK_INSET, "mm", "per-side inset of the stack lug ring",

@@ -195,7 +195,7 @@ def test_clamped_values_meet_minimums_and_are_reported(app_mod):
         "stack lip 0.5 -> 0.8 mm (MIN_STACK_LIP)",
         "stack inset 1 -> 2 mm (wall + clearance + MIN_PRINT_WALL)",
         "pattern border 0.5 -> 0.8 mm (MIN_PRINT_WALL)",
-        "hex web 0.5 -> 1.41 mm (MIN_PRINT_WALL, measured rib)",
+        "hex web 0.5 -> 0.8 mm (MIN_PRINT_WALL, measured rib)",
         "dovetail width 3.5 -> 6 mm (MIN_DOVETAIL_WIDTH)",
         "dovetail depth 1.25 -> 2 mm (MIN_DOVETAIL_DEPTH)",
         "dovetail flare 0.5 -> 1 mm (MIN_DOVETAIL_FLARE)",
@@ -239,15 +239,19 @@ def test_front_lip_capped_at_can_radius_reported(app_mod):
 # --- hex web / pattern cells -----------------------------------------------
 
 def test_hex_web_for_min_cell():
-    assert hex_web_for(3.0) == pytest.approx(1.41)
-    assert hex_min_gap(3.0, 1.41) >= MIN_PRINT_WALL
-    assert hex_min_gap(3.0, 1.40) < MIN_PRINT_WALL
+    # True honeycomb: the measured rib IS the web, so the clamp lands exactly
+    # on MIN_PRINT_WALL (the old mismatched lattice needed 1.41 mm).
+    assert hex_web_for(3.0) == pytest.approx(MIN_PRINT_WALL)
+    for vertex in ("x", "z"):
+        assert hex_min_gap(3.0, 0.8, vertex) == pytest.approx(0.8)
+        assert hex_min_gap(3.0, 0.79, vertex) < MIN_PRINT_WALL
 
 
 @pytest.mark.parametrize("scale", ["0.25", "0.1"])
 def test_scaled_hex_rib_meets_min_wall(app_mod, scale):
     cfg = _cfg(app_mod, "--total-length", "16in", "--scale", scale)
-    assert hex_min_gap(cfg.pattern_cell, cfg.pattern_web) >= MIN_PRINT_WALL
+    assert hex_min_gap(cfg.pattern_cell, cfg.pattern_web) >= \
+        MIN_PRINT_WALL - 1e-9
 
 
 @pytest.mark.parametrize("pattern", ["hex", "slots"])
@@ -268,7 +272,9 @@ def test_every_segment_cuts_cells(app_mod, argv, pattern):
     assert all(n >= 1 for n in counts), counts
 
 
-@pytest.mark.parametrize("scale", ["0.055", "0.07"])
+# (0.065 is the largest of these that fits 0 hexes: with the true honeycomb's
+# 0.8 mm web one cell fits at 0.07, where the old 1.41 mm web fit none.)
+@pytest.mark.parametrize("scale", ["0.055", "0.065"])
 def test_tiny_single_piece_falls_back_to_solid_reported(app_mod, scale):
     cfg = _cfg(app_mod, "--total-length", "200", "--scale", scale)
     assert cfg.segment_count == 1

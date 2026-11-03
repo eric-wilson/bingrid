@@ -445,6 +445,38 @@ stop).
   vertical rounded-rectangle slots; `solid` removes nothing. The pattern is a
   **cut** against the finished side wall, so `solid` is simply the no-cut case
   and produces the same wall minus the cutouts for the other two.
+- **The hex orientation follows the print pose** (`hex_vertex_axis`): a FLAT
+  side of every hex faces print-up in the piece's export pose.
+  - on end (print-up = model ±X): vertices on Z, flats facing ±X.
+  - floor down (`--print-orientation flat`, and the forced-flat Gridfinity
+    front piece): vertices on X, flats facing ±Z.
+
+  Either way the four slanted sides are 30° from vertical (self-supporting)
+  and each hole's roof is **one horizontal bridge one side long,
+  `PATTERN_CELL / √3`** (6.93 mm full size, 1.73 mm at 1/4). That is the only
+  bridge the hex pattern prints.
+- **True honeycomb lattice** (`hex_cell_centers`): every neighbour sits
+  `cell + web` away across a shared flat. The stepping axis is the one the
+  flats face (step `cell + web`), the other axis has pitch
+  `(cell + web)·√3/2`, and alternate rows/columns are shifted half a step. Every
+  rib between two cells is therefore a parallel strip exactly `PATTERN_WALL`
+  thick (the measured `hex_min_gap` equals the web). A cell is kept only when
+  its whole hexagon is inside the bordered field (every vertex between the X
+  borders, under the top border and above the sloped floor border), and cells
+  within a border of a keepout (finger notch, wedge lip, top pads) are dropped
+  whole, never clipped. So no rib, border or keepout strip is thinner than
+  `min(PATTERN_WALL, border)` ≥ `MIN_PRINT_WALL` at any height.
+- **Why (user report, Bambu Studio).** Full-size prints showed "floating
+  regions" / "not enough filament" in the hex area of the side walls. The old
+  code cut vertex-on-X hexes on a lattice spaced for vertex-on-Z cells, so
+  diagonal neighbours nearly touched (a 0.008 mm rib), and standing on end each
+  hex pointed a vertex up: two roof edges 30° from horizontal with knife-edge
+  web tips starting in mid-air. Sliced at 0.2 mm the old STLs had 258 / 260
+  (16in chunky seg2of2 / seg1of2) and 174 (200 mm soda) floating regions,
+  0.1-0.2 mm wide, one per hex row; the 1/4-scale pieces had none because their
+  web had been solved up to 1.41 mm. The fix keeps the cell count (82 / 80 cells
+  on the 16in chunky pieces on end) and only changes the cell orientation and
+  spacing.
 
 ### Stackable top
 
@@ -841,7 +873,9 @@ Feature classes and responsibilities (all in use-orientation):
    On non-back segments the seam face is open lane.
 5. **`SidePatternFeature`** — cuts the `hex` / `slots` pattern into the two long
    side walls, keeping the `PATTERN_WALL` border frame and the corner/rail solids
-   intact. **Self-skips entirely when `side_pattern == "solid"`** (no cut).
+   intact. Each hex tool is the exact `config._hexagon` vertex list, turned per
+   piece by `hex_vertex_axis` (a flat side faces print-up). **Self-skips
+   entirely when `side_pattern == "solid"`** (no cut).
 6. **`SegmentJointFeature`** — the integrated **drop-in dovetail + snap-detent**
    joint, built **inside the solid floor slab** at each X seam (below the rolling
    surface, out of the cans' path). At seam *k* the slab is
@@ -1146,7 +1180,7 @@ copy. Every feature is `x S` and then clamped to a named minimum in `config.py`
 | stack lug inset | `max(4*S, wall + clearance + 0.8)` (keeps a 0.8 mm flat bearing strip past the wall) | `MIN_PRINT_WALL` |
 | pattern cell (hex flat / slot width) | `max(12*S, 3.0)` (the pattern is coarsened) | `MIN_PATTERN_CELL = 3.0` |
 | pattern border frame, slot web | `max(2*S, 0.8)` | `MIN_PRINT_WALL` |
-| hex web | solved so the **measured** rib between neighbouring hexes is >= 0.8 mm (cell 3.0 → web 1.41) | `MIN_PRINT_WALL` |
+| hex web | solved so the **measured** rib between neighbouring hexes is >= 0.8 mm; on the true honeycomb the rib is the web, so `max(2*S, 0.8)` (cell 3.0 → web 0.8) | `MIN_PRINT_WALL` |
 | dovetail width / depth / flare | `max(14S, 6.0)` / `max(5S, 2.0)` / `max(2S, 1.0)` (flare > the loose clearance, so it still locks) | `MIN_DOVETAIL_*` |
 | joint cap | `max(6S, depth + 0.8)` | `MIN_PRINT_WALL` |
 | detent diameter / depth | `max(4S, 1.5)` / `max(1S, 0.4)` | `MIN_DETENT_DIA`, `MIN_DETENT_DEPTH` |
@@ -1199,7 +1233,7 @@ Built can dispenser: soda (dia 66 x len 115 mm) -- 1/4-scale prototype
     stack lip 0.5 -> 0.8 mm (MIN_STACK_LIP)
     stack inset 1 -> 2 mm (wall + clearance + MIN_PRINT_WALL)
     pattern border 0.5 -> 0.8 mm (MIN_PRINT_WALL)
-    hex web 0.5 -> 1.41 mm (MIN_PRINT_WALL, measured rib)
+    hex web 0.5 -> 0.8 mm (MIN_PRINT_WALL, measured rib)
     dovetail width 3.5 -> 6 mm (MIN_DOVETAIL_WIDTH)
     dovetail depth 1.25 -> 2 mm (MIN_DOVETAIL_DEPTH)
     dovetail flare 0.5 -> 1 mm (MIN_DOVETAIL_FLARE)
@@ -1226,9 +1260,9 @@ The unchanged `CanDispenser` pipeline builds from it: there is no post-hoc mesh
 scaling, because that would also scale the clearances. Tests:
 `tests/test_can_scale.py` (fast) and `tests/test_can_scale_integration.py`
 (meshes measured with `MeshInspector`). Out of scope: an "exact miniature" with
-no minimums. Known full-size quirk left as is (changing it would change `S = 1`
-geometry): the full-size hex lattice's diagonal rib is about 0.01 mm; scaled
-builds solve their hex web from the measured rib instead.
+no minimums. (The old full-size quirk, a ~0.01 mm diagonal hex rib, was the
+cause of the Bambu "floating regions" report and is fixed: see "Open patterned
+side walls".)
 
 ## Grip, top dovetail and print orientation (can-grip)
 
@@ -1425,8 +1459,22 @@ No downward face may lean more than 45° from vertical above the first layer.
 | finger notch | 45° apex is the hole's roof; upper/lower edges vertical; open at the bed | open at the print top; apex is the hole's floor | clean by design (zero steep area, tested) |
 | floor tab flanks / detent | 21.8° / 26.6° flanks, ~45° dome | — | clean |
 | female slot / socket on interior pieces | inner end is an 18 mm (8 mm at 1/4) ceiling at the bed end | — | bounded bridge, allowed |
-| hex cells | roof edges 30° from horizontal, span = one cell (12 / 3 mm) | same | bounded bridge, allowed |
-| slots | long side becomes a ~50-70 mm bridge | same | reported in the summary (hex is the default) |
+| hex cells | vertex-up roofs (edges 30° from horizontal) and knife-edge web tips: the Bambu "floating regions" | same | **fixed: flat side up (vertex on Z), slanted sides 30° from vertical; the roof is one horizontal bridge of `cell / √3` (6.93 mm full size, 1.73 mm at 1/4), the only side-pattern bridge allowed** |
+| slots | long side becomes a ~50-80 mm bridge (77 mm on the 200 mm soda) | same | reported in the summary (hex is the default). Checked: zero floating layer regions and no knife edges (the webs are parallel 2 mm strips, the round ends are anchored arcs), so it is a long two-ended bridge, not an island. Making slots bridge-free on end would mean turning them to run along X (a different look), so that is left as a design choice |
+
+The on-end overhang test (`test_can_grip_integration.py`, `test_e_*`) flags
+every downward face steeper than 45° above the first layer. The only side-wall
+faces it allows are horizontal hex roofs across the wall, at most
+`PATTERN_CELL / √3` long; a sloped steep-down patch on a side wall fails it
+(the old hex-roof whitelist is gone).
+
+**Layer-island guard** (`tests/test_can_print_islands_integration.py`). Each
+exported STL is sliced in its export pose at 0.2 mm layers (layer mid-planes,
+`trimesh.section_multiplane` → shapely); any polygon above the first layer that
+overlaps the previous layer by under 0.05 mm² is a floating region. The test
+asserts zero for hex and slots, on end and flat, on the 16in chunky full size,
+16in chunky at 1/4 and the 200 mm soda single piece. On the pre-fix code it
+reproduces the Bambu counts (258 / 260 / 174).
 
 **Wedge lip (single piece only).** The lip keeps its height but its inner face
 becomes a 45° wedge buried in the floor, so the single piece prints standing
@@ -1609,6 +1657,10 @@ the built segment into `MeshInspector` and assert:
   interior voids (cutouts), and the patterned build has **less volume** than the
   otherwise-identical `--side-pattern solid` build; `solid` shows **no** side-wall
   voids. (Volume delta via `MeshInspector.volume`, the material-removed check.)
+- **No floating layer regions** (`test_can_print_islands_integration.py`):
+  every exported STL, sliced in its export pose at 0.2 mm, has zero layer
+  polygons resting on < 0.05 mm² of the layer below (hex + slots, on end +
+  flat, 16in chunky full / 1/4 and 200 mm soda). See "On-end overhang audit".
 - **Joint mates + unions:** build two adjacent X-segments; the male rail's
   extents ≈ the female socket's extents minus `2·clearance` (slide fit), and the
   two solids **union into one valid, watertight solid** at the seam.

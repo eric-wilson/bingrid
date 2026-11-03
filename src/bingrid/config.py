@@ -2110,7 +2110,8 @@ class CanDispenserConfig:
 # ---------------------------------------------------------------------------
 
 # Side-wall cutout pattern: cell flat-to-flat (hex) / slot width, and the solid
-# border/web. PATTERN_WALL is a fixed library constant -- it does NOT track
+# border/web (every honeycomb rib is exactly the web; the hex turns with the
+# print pose, see hex_vertex_axis). PATTERN_WALL is a fixed library constant -- it does NOT track
 # --wall. STACK_INSET is the per-side inset of the stack lug ring.
 PATTERN_CELL = 12.0
 PATTERN_WALL = 2.0
@@ -2245,30 +2246,73 @@ def side_pattern_field(cfg: CanDispenserConfig, length: float,
     return x0, x1, z1, floor_at
 
 
-def hex_cell_centers(x0, x1, floor_at, z1, cell, web) -> "list[tuple[float, float]]":
-    """(x, z) centers of the honeycomb hexes (vertex on X, ``cell``
-    flat-to-flat) tiling the field. Anchored on the lowest floor border; a cell
-    whose bottom would dip below ``floor_at`` at its back edge is skipped, so
-    the honeycomb steps up with the slope and never reaches the floor."""
+def hex_vertex_axis(cfg: CanDispenserConfig, index: int) -> str:
+    """Model axis the side-pattern hex VERTICES point along on segment
+    ``index`` (``"x"`` or ``"z"``), chosen from its export pose so a FLAT side
+    of every hex faces print-up (see can-storage.md "Side pattern").
+
+    Floor down (+Z up): vertex on X, so each hole's roof is a flat edge.
+    On end (+X / -X up): vertex on Z, so the flats face +-X. Either way the
+    four slanted sides are 30 deg from vertical (self-supporting) and the roof
+    is one horizontal bridge one side long (``cell / sqrt(3)``). A vertex-up
+    hex would have 30 deg-from-horizontal roof edges and knife-edge web tips
+    starting in mid-air: the floating regions Bambu Studio flagged."""
+    return "x" if can_print_pose(cfg, index).up == "+Z" else "z"
+
+
+def hex_cell_centers(x0, x1, floor_at, z1, cell, web,
+                     vertex: str = "z") -> "list[tuple[float, float]]":
+    """(x, z) centers of the honeycomb hexes (``cell`` flat-to-flat, vertices
+    along model ``vertex``) tiling the field on a true honeycomb lattice:
+    every neighbour sits ``cell + web`` away across a shared flat, so EVERY
+    rib between two cells is exactly ``web`` thick, a parallel strip.
+
+    ``vertex="z"``: rows along X (step ``cell + web``), row pitch
+    ``(cell + web) * sqrt(3)/2`` in Z, odd rows shifted half a step in X.
+    ``vertex="x"``: columns along Z (step ``cell + web``), column pitch
+    ``(cell + web) * sqrt(3)/2`` in X, odd columns shifted half a step in Z.
+
+    Anchored on the lowest floor border at the front (x0); a cell is kept only
+    when its whole hexagon lies inside the field (x0..x1, below z1, above
+    ``floor_at`` at every vertex -- the floor is linear, so that is exact), so
+    the honeycomb steps up with the slope and never reaches the floor. Cells
+    are never clipped."""
+    d = cell + web
+    pitch = d * math.sqrt(3.0) / 2.0
+    hexa = _hexagon(0.0, 0.0, cell, vertex)
+    hx = max(abs(p[0]) for p in hexa)
+    hz = max(abs(p[1]) for p in hexa)
+    # Rows (vertex z) or columns (vertex x): the stepping axis is the one the
+    # FLATS face, pitch along the other.
+    if vertex == "z":
+        def lattice(i: int, j: int) -> "tuple[float, float]":
+            return (x0 + hx + j * d + (d / 2.0 if i % 2 else 0.0),
+                    floor_at(x0) + hz + i * pitch)
+    else:
+        def lattice(i: int, j: int) -> "tuple[float, float]":
+            return (x0 + hx + i * pitch,
+                    floor_at(x0) + hz + j * d + (d / 2.0 if i % 2 else 0.0))
+
+    def fits(cx: float, cz: float) -> bool:
+        for vx, vz in _hexagon(cx, cz, cell, vertex):
+            if vx < x0 - 1e-9 or vx > x1 + 1e-9 or vz > z1 + 1e-9:
+                return False
+            if vz < floor_at(vx) - 1e-9:
+                return False
+        return True
+
+    def past_field(cx: float, cz: float) -> bool:
+        return cx - hx > x1 or cz - hz > z1
+
     centers = []
-    flat = cell
-    circ = flat / math.cos(math.radians(30))
-    col_step = flat + web
-    row_step = (circ * 0.75) + web * 0.75
-    r = circ / 2.0
-    row = 0
-    z = floor_at(x0) + r
-    while z + r <= z1:
-        x_off = (col_step / 2.0) if (row % 2) else 0.0
-        x = x0 + r + x_off
-        while x + flat / 2.0 <= x1:
-            if z - r < floor_at(x + r):
-                x += col_step
-                continue
-            centers.append((x, z))
-            x += col_step
-        row += 1
-        z += row_step
+    i = 0
+    while not past_field(*lattice(i, 0)):
+        j = 0
+        while not past_field(*lattice(i, j)):
+            if fits(*lattice(i, j)):
+                centers.append(lattice(i, j))
+            j += 1
+        i += 1
     return centers
 
 
@@ -2290,12 +2334,18 @@ def slot_cell_spans(x0, x1, floor_at, z1, cell, web) -> "list[tuple[float, float
     return spans
 
 
-def _hexagon(cx: float, cz: float, cell: float) -> "list[tuple[float, float]]":
-    """Vertices of the vertex-on-X hex the geometry cuts (cq polygon(6, circ))."""
+def _hexagon(cx: float, cz: float, cell: float,
+             vertex: str = "z") -> "list[tuple[float, float]]":
+    """CCW vertices of the ``cell`` flat-to-flat hex the geometry cuts, with
+    its vertices along model ``vertex`` (``"x"``: flats face +-Z; ``"z"``:
+    flats face +-X). The geometry extrudes this exact vertex list."""
+    if vertex not in ("x", "z"):
+        raise ValueError("hex vertex axis must be 'x' or 'z'")
     r = cell / math.cos(math.radians(30)) / 2.0
+    start = 0 if vertex == "x" else 30
     return [
-        (cx + r * math.cos(math.radians(60 * i)),
-         cz + r * math.sin(math.radians(60 * i)))
+        (cx + r * math.cos(math.radians(start + 60 * i)),
+         cz + r * math.sin(math.radians(start + 60 * i)))
         for i in range(6)
     ]
 
@@ -2338,17 +2388,20 @@ def _convex_distance(pa, pb) -> float:
     return best
 
 
-def hex_min_gap(cell: float, web: float) -> float:
+def hex_min_gap(cell: float, web: float, vertex: str = "z") -> float:
     """Thinnest solid rib between neighbouring hexes of the lattice built by
-    :func:`hex_cell_centers` (same-row and diagonal neighbours), mm."""
-    flat = cell
-    circ = flat / math.cos(math.radians(30))
-    col_step = flat + web
-    row_step = (circ * 0.75) + web * 0.75
-    origin = _hexagon(0.0, 0.0, cell)
+    :func:`hex_cell_centers` (same-row and diagonal neighbours), MEASURED on
+    the real cell polygons, mm. On the true honeycomb this equals ``web``."""
+    d = cell + web
+    pitch = d * math.sqrt(3.0) / 2.0
+    origin = _hexagon(0.0, 0.0, cell, vertex)
+    if vertex == "z":
+        same, diag = (d, 0.0), (d / 2.0, pitch)
+    else:
+        same, diag = (0.0, d), (pitch, d / 2.0)
     return min(
-        _convex_distance(origin, _hexagon(col_step, 0.0, cell)),
-        _convex_distance(origin, _hexagon(col_step / 2.0, row_step, cell)),
+        _convex_distance(origin, _hexagon(*same, cell, vertex)),
+        _convex_distance(origin, _hexagon(*diag, cell, vertex)),
     )
 
 
@@ -2636,8 +2689,9 @@ def side_pattern_cells(cfg: CanDispenserConfig, index: int,
         spans = slot_cell_spans(x0, x1, floor_at, z1, cell, web)
         return filter_cells(spans, lambda s: _stadium(s[0], s[1], s[2], cell),
                             keep, cfg.pattern_wall)
-    centers = hex_cell_centers(x0, x1, floor_at, z1, cell, web)
-    return filter_cells(centers, lambda c: _hexagon(c[0], c[1], cell),
+    vertex = hex_vertex_axis(cfg, index)
+    centers = hex_cell_centers(x0, x1, floor_at, z1, cell, web, vertex)
+    return filter_cells(centers, lambda c: _hexagon(c[0], c[1], cell, vertex),
                         keep, cfg.pattern_wall)
 
 
