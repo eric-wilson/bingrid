@@ -94,9 +94,9 @@ bingrid can --type chunky --total-length 16in --scale 0.25 \
 OUT_GRIP="../.output/can-samples/v2-with-grip"
 mkdir -p "$OUT_GRIP"
 bingrid can --type chunky --total-length 16in --scale 1/4 \
-    --output-dir "$OUT_GRIP" --test-can
+    --output-dir "$OUT_GRIP" --test-can --lip-height 20
 bingrid can --type chunky --total-length 16in \
-    --output-dir "$OUT_GRIP" --test-can
+    --output-dir "$OUT_GRIP" --test-can --lip-height 20
     
 bingrid can --type soda --total-length 200 \
     --output-dir "$OUT_GRIP"
