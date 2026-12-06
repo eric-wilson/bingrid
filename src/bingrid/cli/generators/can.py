@@ -71,6 +71,7 @@ from ...geometry import CanDispenser, SegmentSpec
 from ..registry import REGISTRY
 from ..schema import BoolStyle, ConstantDoc, GeneratorSpec, OptionSpec, OptionType
 from ..settings import rnd
+from .can_drawing import write_drawing
 
 # Full-size dovetail joint between split segments (its slide clearance tracks
 # --fit). Scaled with --scale, clamped at the MIN_DOVETAIL_* minimums.
@@ -404,6 +405,7 @@ def build_and_export(
             builder.build_test_can(), config,
             name=exporter.can_test_can_name(base),
         )
+    paths.append(write_drawing(config, exporter.output_dir, base))
     return paths
 
 
@@ -446,12 +448,18 @@ def resolved(config: CanDispenserConfig, args: Namespace) -> dict:
         "lane_width": rnd(layout.lane_width),
         "lane_bore": rnd(layout.lane_bore),
         "shelf_height": rnd(layout.shelf_height),
+        "overall_length": rnd(layout.overall_length),
+        "overall_width": rnd(layout.overall_width),
+        "overall_height": rnd(layout.overall_height),
         "printed": {
             "scale": scale,
             "can_dia": rnd(config.can_dia),
             "can_length": rnd(config.can_length),
             "seg_length": rnd(config.seg_length),
             "shelf_height": rnd(config.shelf_height),
+            "overall_length": rnd(config.overall_length),
+            "overall_width": rnd(config.overall_width),
+            "overall_height": rnd(config.overall_height),
             "lane_width": rnd(config.lane_width),
             "lane_bore": rnd(config.lane_bore),
             "lane_padding": rnd(config.lane_padding),
@@ -599,6 +607,20 @@ def _padding_line(config: CanDispenserConfig) -> str:
     )
 
 
+def _envelope_line(config: CanDispenserConfig) -> str:
+    """The overall assembled size (L x W x H) of the printed shelf."""
+    line = (
+        f"  overall size {config.overall_length:.1f} L x "
+        f"{config.overall_width:.1f} W x {config.overall_height:.1f} H mm"
+    )
+    if config.stack_lip > 0:
+        line += (
+            f" (H includes the {config.stack_lip:.1f} mm stack lip; body "
+            f"{config.shelf_height:.1f} mm)"
+        )
+    return line
+
+
 def _grip_lines(config: CanDispenserConfig) -> "list[str]":
     """Summary lines for the finger cutouts, the top dovetail and the print
     orientation (shared by the full-size and the scaled summary)."""
@@ -615,7 +637,7 @@ def _grip_lines(config: CanDispenserConfig) -> "list[str]":
             f", shelf raised {config.front_opening_extra:.2f} mm so the can "
             "lifts out over the lip"
         )
-    lines = [_padding_line(config), line]
+    lines = [_padding_line(config), _envelope_line(config), line]
     if config.finger_cutout:
         notch = finger_notch(config)
         where = "front piece" if n > 1 else "front end"

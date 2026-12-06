@@ -122,6 +122,7 @@ def test_test_can_file_name(app_mod, gridfinity, monkeypatch):
         "can_chunky_406mm_scale0.25_seg2of2.step",
         "can_chunky_406mm_scale0.25_testcan.stl",
         "can_chunky_406mm_scale0.25_testcan.step",
+        "can_chunky_406mm_scale0.25.drawing.md",
     ]
 
 

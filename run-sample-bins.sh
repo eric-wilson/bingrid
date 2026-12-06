@@ -10,17 +10,21 @@ OUT_GRIP=".output/bins"
 # bingrid bin --x 2 --y 2 --units 2 --stacking-lip --split-lip --3mf-paint
 # bingrid bin --x 1 --y 1 --units 2 --stacking-lip --split-lip --3mf
 # bingrid bin --x 3 --y 3 --units 2 --3mf
-bingrid bin --x 3 --y 5 --units 7 --stacking-lip \
-    --split-lip --3mf \
-    --output-dir "${OUT_GRIP}/3x5"
-bingrid bin --x 2 --y 5 --units 7 --stacking-lip \
-    --split-lip --3mf \
-    --output-dir "${OUT_GRIP}/2x5"
+# bingrid bin --x 3 --y 5 --units 7 --stacking-lip \
+#     --split-lip --3mf \
+#     --output-dir "${OUT_GRIP}/3x5"
+# bingrid bin --x 2 --y 5 --units 7 --stacking-lip \
+#     --split-lip --3mf \
+#     --output-dir "${OUT_GRIP}/2x5"
 
-bingrid bin --x 2 --y 2 --units 7 --stacking-lip \
-    --split-lip --3mf \
-    --output-dir "${OUT_GRIP}/2x2"
+# bingrid bin --x 2 --y 2 --units 7 --stacking-lip \
+#     --split-lip --3mf \
+#     --output-dir "${OUT_GRIP}/2x2"
 
-    bingrid bin --x 2 --y 2 --units 7 --stacking-lip \
+#     bingrid bin --x 2 --y 2 --units 7 --stacking-lip \
+#     --split-lip --3mf \
+#     --output-dir "${OUT_GRIP}/4x4"
+
+bingrid bin --x 4 --y 5 --units 7 --stacking-lip \
     --split-lip --3mf \
-    --output-dir "${OUT_GRIP}/4x4"
+    --output-dir "${OUT_GRIP}/4x5"

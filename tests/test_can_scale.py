@@ -456,6 +456,7 @@ def test_scaled_file_names(app_mod, gridfinity, monkeypatch):
     assert [p.name for p in paths] == [
         "can_soda_406mm_scale0.25_seg1of2.stl",
         "can_soda_406mm_scale0.25_seg2of2.stl",
+        "can_soda_406mm_scale0.25.drawing.md",
     ]
     # Each piece is posed on end: front on its open front, back on its wall.
     assert [p.up for p in poses] == ["+X", "-X"]

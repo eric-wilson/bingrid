@@ -34,10 +34,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/src"
 
-OUT="../.output/can-samples/regular"
-mkdir -p "$OUT"
 
-OUT_GRIP="../.output/can-samples/v3"
+
+OUT_GRIP="../.output/can-samples/v3/chunky"
 mkdir -p "$OUT_GRIP"
 
 bingrid can --type chunky --total-length 16in --scale 1/4 \

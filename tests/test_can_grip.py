@@ -700,6 +700,8 @@ def test_summary_on_end_split(app_mod):
     assert lines[4:] == [
         "  lane padding 1.5 mm/side + fit 0.40 -> lane width 129.80 mm, lane "
         "bore 80.30 mm",
+        "  overall size 406.4 L x 133.8 W x 110.0 H mm (H includes the 2.0 mm "
+        "stack lip; body 108.0 mm)",
         "  front opening 86.0 mm for a 79.9 mm can + clearance + padding (lip "
         "15.6 mm, needs >= 80.9 mm to lift the can out)",
         "  finger cutouts: on (front piece, both side walls, 52.1 x 42.1 mm "
@@ -766,17 +768,20 @@ def test_scaled_summary_grip_lines_before_wrote(app_mod):
         "  lane padding 1.5 mm/side (0.375 at 1/4 scale) + fit 0.40 -> lane "
         "width 33.05 mm, lane bore 20.68 mm")
     assert lines[i + 2] == (
+        "  overall size 101.6 L x 34.6 W x 29.6 H mm (H includes the 0.8 mm "
+        "stack lip; body 28.8 mm)")
+    assert lines[i + 3] == (
         "  front opening 22.1 mm for a 20.3 mm can + clearance + padding (lip "
         "3.9 mm, needs >= 21.3 mm to lift the can out)")
-    assert lines[i + 3].startswith("  finger cutouts: on (front piece")
+    assert lines[i + 4].startswith("  finger cutouts: on (front piece")
     # At the 3 deg default the seam rise clears the top pad: no extra.
-    assert lines[i + 4] == (
+    assert lines[i + 5] == (
         "  top dovetail: 2.4 mm pad under the roof at each seam (no detent)")
-    assert lines[i + 5].startswith("  print orientation: on-end")
-    assert lines[i + 6] == (
+    assert lines[i + 6].startswith("  print orientation: on-end")
+    assert lines[i + 7] == (
         "    seg1of2: stands on its open front end, dovetail tabs up (print "
         "bbox 29.6 x 34.6 x 53.2 mm)")
-    assert lines[i + 7] == (
+    assert lines[i + 8] == (
         "    seg2of2: stands on its back wall (print bbox 29.6 x 34.6 x 50.8 "
         "mm)")
     assert lines[-1] == "  wrote a.stl"

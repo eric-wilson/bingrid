@@ -36,41 +36,16 @@ set -euo pipefail
 
 cd "$(dirname "$0")/src"
 
-OUT="../.output/battery-samples"
-mkdir -p "$OUT"
+OUT="../.output/battery-samples/AA"
 
-# AA footprint for the square (rect) holder examples: 14.5 mm diameter cell
-# modelled as a 14.5 x 14.5 square pocket, 50.5 mm long.
-AA_W=14.5
-AA_D=14.5
-AA_H=50.5
-
-# --- fit-count (--count) with --shape long --------------------------------
-# 60 AA cells, round, slim. fit-count packs them into the smallest elongated
-# bin (12x5 pockets in a 2x5 bin on the default pitch).
-bingrid battery --type AA --count 60 --shape long --slim \
-    --output-dir "$OUT" --name battery_AA_round_slim_count60_long
-
-# Same 60 AA cells, but SQUARE pockets via the generic holder (feeds AA's
-# footprint as a rect item). Noticeably less plastic than the round version.
-bingrid holder --count 60 --shape long --pocket-shape rect \
-    --item-w "$AA_W" --item-d "$AA_D" --item-height "$AA_H" --slim \
-    --output-dir "$OUT" --name battery_AA_square_slim_count60_long
-
-# --- fill-bin (--x / --y) : a fixed 2x2-cell bin -------------------------
-# Same slim preset, but the bin is pinned to 2x2 Gridfinity cells and the
-# pocket count is whatever fits the interior (reported in the summary). Pair
-# this with the --count runs above to compare the two layout drivers.
-bingrid battery --type AA --x 2 --y 2 --slim \
-    --output-dir "$OUT" --name battery_AA_round_slim_bin2x2
-
-bingrid holder --x 2 --y 2 --pocket-shape rect \
-    --item-w "$AA_W" --item-d "$AA_D" --item-height "$AA_H" --slim \
-    --output-dir "$OUT" --name battery_AA_square_slim_bin2x2
-
-bingrid holder --x 2 --y 2 --pocket-shape rect \
-    --item-w "14.5" --item-d "14.5" --item-height "38.75" --slim \
-    --output-dir "../.output/battery-samples" --name battery_AA_square_slim_bin2x2_short
+bingrid holder --x 2 --y 2 \
+    --pocket-shape rect \
+    --item-w "14.5" \
+    --item-d "14.5" \
+    --item-height "38.75" \
+    --slim \
+    --output-dir "$OUT" \
+    --name battery_AA_square_slim_bin2x2_short
     
 echo ""
 echo "Wrote battery-tray samples to src/$OUT :"

@@ -1888,6 +1888,25 @@ class CanDispenserConfig:
         return self._shelf_height_base + self.front_opening_extra
 
     @property
+    def overall_height(self) -> float:
+        """Tallest point of one printed piece, mm = shelf_height + the stack
+        lip proud of the roof (0 when ``stack`` is off). This is the Z you
+        measure on the finished shelf; stacked shelves add
+        ``shelf_height`` each (the lip seats in the recess below)."""
+        return self.shelf_height + self.stack_lip
+
+    @property
+    def overall_width(self) -> float:
+        """Outer Y of the shelf, mm = lane_width + 2 * wall."""
+        return self.outer_width
+
+    @property
+    def overall_length(self) -> float:
+        """Assembled X length of all segments, mm = seg_length *
+        segment_count (body length; excludes any joint protrusion)."""
+        return self.seg_length * self.segment_count
+
+    @property
     def _shelf_height_base(self) -> float:
         """Shelf height before the front-opening auto-grow, mm."""
         return (
